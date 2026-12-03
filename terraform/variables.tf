@@ -34,7 +34,7 @@ variable "access_policy_name" {
 
 variable "access_policy_precedence" {
   type        = number
-  description = "Policy precedence for the Access policy."
+  description = "Deprecated. Policy precedence is set by the order of the Access application's policies list."
   default     = 1
 }
 

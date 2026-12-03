@@ -35,7 +35,7 @@ If the existing site is running and any of the three resources are missing from 
    ```
 
 3. Update the existing `access_policy_include_emails` list. Add your personal Gmail address and the Gmail addresses you want to invite. Keep at least one address in the list.
-4. Remove `access_application_id`, `access_policy_name`, and `access_policy_include_domains` if present. Keep `access_policy_precedence` at its current value if already set. If it’s absent, leave it absent. Terraform defaults it to `1`.
+4. Remove `access_application_id`, `access_policy_name`, `access_policy_include_domains`, and `access_policy_precedence` if present.
 
 Make these edits in the private `terraform/terraform.tfvars` file. Keep the tracked Terraform files and the example free of real email addresses and credentials.
 
@@ -110,7 +110,7 @@ fi
 
 If Terraform says `must provide exactly one of "api_key", "api_token" or "api_user_service_key"`, repeat the token prompt and export in step 3 in this tab. Then run the check above and rerun the plan. Each new Terminal tab needs its own token export.
 
-Once the token is loaded, run these from the repo root:
+If Terraform previously tracked the policy with an application ID, [re-import the existing reusable policy](#fix-access-policy-error-12130) before running the plan. Once the token is loaded, run these from the repo root:
 
 ```sh
 terraform -chdir=terraform fmt -check
@@ -183,6 +183,20 @@ If `terraform apply` fails on `cloudflare_d1_database.workouts` with `Authentica
 1. In **Cloudflare Dashboard → My Profile → API Tokens**, open the token you use for Terraform. Confirm it has **Account → D1 → Edit**. In **Account Resources**, include the account whose ID is set as `cloudflare_account_id` in `terraform/terraform.tfvars`. Keep the other permissions from step 3. The create database endpoint requires **D1 Write**, which is **D1 Edit** in the dashboard. [D1 create API permissions](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/create/)
 2. If you created a replacement token, load it in the same Terminal tab using step 3. Make sure an old `cloudflare_api_token` line in your private variables file or `TF_VAR_cloudflare_api_token` in the shell isn’t overriding it. If switching to `CLOUDFLARE_API_TOKEN`, remove that old line and run `unset TF_VAR_cloudflare_api_token`.
 3. Return to step 5 and rerun `terraform plan`. Review the new plan before applying. Keep the Terraform state from the failed apply so Terraform can continue from any changes that completed.
+
+## Fix Access policy error 12130
+
+Cloudflare returns `can not update reusable policies through this endpoint` when Terraform tries to update **Allowed Users** through the application endpoint. Re-import the same policy at account scope so Terraform can update it through the reusable policy endpoint.
+
+1. In **Zero Trust → Access controls → Policies**, confirm **Allowed Users** is reusable and copy its policy ID. In **Applications → Workout Native**, check the attached policies. If the app has additional policies, include their existing IDs in the application's Terraform `policies` list in the same order before applying.
+2. Back up the private Terraform state. With the Cloudflare token loaded, replace the two placeholders and run these commands from the repo root. The first command removes the old state entry. The second imports the same Cloudflare policy under the same Terraform address. [Cloudflare provider v4 import formats](https://registry.terraform.io/providers/cloudflare/cloudflare/4.52.5/docs/resources/zero_trust_access_policy#import)
+
+   ```sh
+   terraform -chdir=terraform state rm cloudflare_zero_trust_access_policy.google
+   terraform -chdir=terraform import cloudflare_zero_trust_access_policy.google 'account/<cloudflare-account-id>/<policy-id>'
+   ```
+
+3. Once the import succeeds, run `terraform -chdir=terraform plan`. Check that the policy and application have no planned replacements and that the application keeps its intended policy IDs. Continue with [step 5](#5-plan-and-apply).
 
 ## Routine administration
 

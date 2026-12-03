@@ -82,14 +82,13 @@ resource "cloudflare_zero_trust_access_application" "app" {
   session_duration          = "12h"
   allowed_idps              = [local.google_id]
   auto_redirect_to_identity = true
+  policies                  = [cloudflare_zero_trust_access_policy.google.id]
 }
 
 resource "cloudflare_zero_trust_access_policy" "google" {
   depends_on       = [terraform_data.workout_database_setup]
   account_id       = var.cloudflare_account_id
-  application_id   = cloudflare_zero_trust_access_application.app.id
   name             = "Allowed Users"
-  precedence       = var.access_policy_precedence
   decision         = "allow"
   session_duration = "24h"
 
