@@ -3,6 +3,7 @@ import { exerciseCatalog } from "@/lib/cloud/catalog";
 import { clearLegacyWorkoutData, initStorage, projectCloudStorage } from "@/lib/storage/storage";
 import { CloudError, cloudEnabled, connectCloud, getCloudAccount, getCloudLockStatus, useCloudRevision, watchCloud } from "@/lib/cloud/client";
 import { Pressable, Text, View } from "react-native";
+import { MaterialIcons } from "@expo/vector-icons";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -19,7 +20,6 @@ export {
 } from "expo-router";
 
 export const unstable_settings = {
-  // Ensure that reloading on `/modal` keeps a back button present.
   initialRouteName: "(tabs)",
 };
 
@@ -42,7 +42,9 @@ export default function RootLayout() {
     NotoSans_400Regular: require("../assets/fonts/NotoSans_400Regular.ttf"),
     NotoSans_500Medium: require("../assets/fonts/NotoSans_500Medium.ttf"),
     NotoSans_700Bold: require("../assets/fonts/NotoSans_700Bold.ttf"),
-    MaterialIcons: require("../assets/fonts/MaterialIcons.ttf"),
+    // Cloudflare Pages excludes exported assets under node_modules. Load the
+    // local copy under Expo's icon font family before mounting the screens.
+    [MaterialIcons.getFontFamily()]: require("../assets/fonts/MaterialIcons.ttf"),
   });
 
   // Expo Router uses Error Boundaries to catch errors in the navigation tree.
@@ -120,7 +122,6 @@ export default function RootLayout() {
               animation: "slide_from_right",
             }}
           />
-          <Stack.Screen name="modal" options={{ presentation: "modal" }} />
         </Stack>
       </SafeAreaProvider>
     </GestureHandlerRootView>
