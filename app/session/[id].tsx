@@ -1,3 +1,5 @@
+import { weightInUnit } from "@/lib/cloud/units";
+import { DiscardWorkout } from "@/components/DiscardWorkout";
 /**
  * Active Workout Session Screen
  * Tracks sets, reps, and weight during workout
@@ -11,9 +13,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BackButton } from "@/components/BackButton";
 import { SetTracker, type SetData } from "@/components/SetTracker";
 import { showAlert } from "@/lib/utils/alert";
-import { syncCompletedSessionToStrava } from "@/lib/strava/sync";
+import { CloudStatus } from "@/components/CloudStatus";
+import { getCloudAccount, startCloudWorkout, waitForLocalSave } from "@/lib/cloud/client";
+import { closeWorkout, loadWorkoutSets, saveWorkoutSet, useWorkoutRefresh } from "@/lib/cloud/workout";
+import { getCloudPreferences } from "@/lib/storage/storage";
 import {
   getSessionWithExercises,
+  getCompletedSessionById,
   getLastCompletedSetForExercise,
   insertCompletedSession,
   updateCompletedSession,
@@ -23,11 +29,21 @@ import {
   getCompletedSetsBySessionId,
   getCompletedSessionsByPlanId,
   getCompletedSessionForTemplateWeek,
-  getCompletionCountForTemplate,
   getWorkoutPlanById,
   type SessionWithExercises,
 } from "@/lib/storage/storage";
 import { cn } from "@/lib/utils/cn";
+
+function groupWorkoutSets(sets: (SetData & { exerciseId: number })[]) {
+  const grouped = new Map<number, SetData[]>();
+  for (const set of sets) {
+    const exerciseSets = grouped.get(set.exerciseId) ?? [];
+    exerciseSets.push(set);
+    grouped.set(set.exerciseId, exerciseSets);
+  }
+  grouped.forEach((sets) => sets.sort((a, b) => a.setNumber - b.setNumber));
+  return grouped;
+}
 
 export default function WorkoutSessionScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -39,6 +55,7 @@ export default function WorkoutSessionScreen() {
   const [currentExerciseIndex, setCurrentExerciseIndex] = useState(0);
   const [completedSessionId, setCompletedSessionId] = useState<number | null>(null);
   const [exerciseSets, setExerciseSets] = useState<Map<number, SetData[]>>(new Map());
+  const [closedElsewhere, setClosedElsewhere] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [workoutPlanId, setWorkoutPlanId] = useState<number | null>(null);
   const [isViewingCompletedSession, setIsViewingCompletedSession] = useState(false);
@@ -52,7 +69,7 @@ export default function WorkoutSessionScreen() {
   const previousSet = currentExercise
     ? getLastCompletedSetForExercise(
         currentExercise.exercise_id,
-        isViewingCompletedSession ? completedSessionId ?? undefined : undefined
+        completedSessionId ?? undefined
       )
     : null;
 
@@ -112,8 +129,16 @@ export default function WorkoutSessionScreen() {
         {
           text: "Pause",
           style: "default",
-          onPress: () => {
+          onPress: async () => {
             try {
+              if (getCloudAccount()) {
+                if (!await waitForLocalSave()) {
+                  showAlert("Workout has unsaved edits", "Check sync in Settings before leaving.");
+                  return;
+                }
+                router.replace(workoutPlanId ? `/workout/${workoutPlanId}` : "/(tabs)");
+                return;
+              }
               // Delete existing sets and save current progress
               if (completedSessionId) {
                 deleteCompletedSetsBySessionId(completedSessionId);
@@ -181,8 +206,17 @@ export default function WorkoutSessionScreen() {
         {
           text: "Finish",
           style: "default",
-          onPress: () => {
+          onPress: async () => {
             try {
+              if (getCloudAccount() && completedSessionId) {
+                closeWorkout(completedSessionId);
+                if (!await waitForLocalSave()) {
+                  showAlert("Workout has unsaved edits", "Check sync in Settings before leaving.");
+                  return;
+                }
+                router.replace(workoutPlanId ? `/workout/${workoutPlanId}` : "/(tabs)");
+                return;
+              }
               // Delete existing sets (in case we're continuing a session)
               if (completedSessionId) {
                 deleteCompletedSetsBySessionId(completedSessionId);
@@ -190,12 +224,10 @@ export default function WorkoutSessionScreen() {
 
               // Save all completed sets to database
                const now = new Date().toISOString();
-               let completedSetCount = 0;
 
                exerciseSets.forEach((sets, exerciseId) => {
                  sets.forEach((set) => {
                     if (set.isCompleted && set.weight !== null && set.reps !== null) {
-                     completedSetCount += 1;
                      insertCompletedSet({
                        completed_session_id: completedSessionId!,
                        exercise_id: exerciseId,
@@ -212,12 +244,6 @@ export default function WorkoutSessionScreen() {
               // Mark session as completed
                if (completedSessionId) {
                  updateCompletedSession(completedSessionId, now);
-                 void syncCompletedSessionToStrava({
-                   completedSessionId,
-                   completedAtIso: now,
-                   completedSetCount,
-                   activityType: "plan",
-                 });
                }
 
               // Navigate back to the workout plan view
@@ -236,131 +262,85 @@ export default function WorkoutSessionScreen() {
     );
   }, [exerciseSets, completedSessionId, workoutPlanId, isViewingCompletedSession]);
 
-  // Load session data
   useEffect(() => {
     if (!sessionTemplateId) return;
+    let active = true;
 
-    try {
-      const sessionData = getSessionWithExercises(sessionTemplateId);
-      if (!sessionData) {
-        showAlert("Error", "Session not found");
-        router.back();
-        return;
-      }
+    async function load(templateId: number) {
+      try {
+        const template = getSessionWithExercises(templateId);
+        if (!template) {
+          showAlert("Error", "Session not found");
+          router.back();
+          return;
+        }
 
-      setSession(sessionData);
-      setWorkoutPlanId(sessionData.workout_plan_id);
+        const planId = template.workout_plan_id;
+        const draft = getInProgressSessionByTemplateId(templateId);
+        const plan = getWorkoutPlanById(planId);
+        const completedCount = getCompletedSessionsByPlanId(planId)
+          .filter((entry) => entry.completed_at !== null).length;
+        const week = Math.min(
+          Math.floor(completedCount / (plan?.weekly_frequency ?? 1)) + 1,
+          plan?.duration_weeks ?? 1,
+        );
+        const completed = draft ? null : getCompletedSessionForTemplateWeek(templateId, week);
+        const existing = draft ?? completed;
+        const account = getCloudAccount();
+        const id = existing?.id ?? (account
+          ? await startCloudWorkout({ planId, templateId })
+          : insertCompletedSession({
+              workout_plan_id: planId,
+              session_template_id: templateId,
+              started_at: new Date().toISOString(),
+              completed_at: null,
+              notes: null,
+            }));
+        if (!active) return;
 
-      // Check if there's an in-progress session for this template
-      const existingSession = getInProgressSessionByTemplateId(sessionTemplateId);
-
-      let sessionId: number;
-      let viewingCompletedSession = false;
-      if (existingSession) {
-        // Continue existing session
-        sessionId = existingSession.id;
-        // Load existing sets from the in-progress session
-        const existingSets = getCompletedSetsBySessionId(sessionId);
-        if (existingSets.length > 0) {
-          // Group sets by exercise_id
-          const setsByExercise = new Map<number, SetData[]>();
-          existingSets.forEach((set) => {
-            if (!setsByExercise.has(set.exercise_id)) {
-              setsByExercise.set(set.exercise_id, []);
-            }
-            const exerciseSet = setsByExercise.get(set.exercise_id)!;
-            exerciseSet.push({
+        const sets = account ? loadWorkoutSets(id) : existing
+          ? getCompletedSetsBySessionId(id).map((set) => ({
+              exerciseId: set.exercise_id,
               setNumber: set.set_number,
               weight: set.weight,
               reps: set.reps,
               isCompleted: true,
               isWarmup: set.is_warmup,
               completedAt: set.completed_at,
-            });
-          });
-          setsByExercise.forEach((sets) => {
-            sets.sort((a, b) => a.setNumber - b.setNumber);
-          });
-          setExerciseSets(setsByExercise);
-        }
-      } else {
-        const planId = sessionData.workout_plan_id;
-        const planCompletedSessions = getCompletedSessionsByPlanId(planId);
-        const completedCount = planCompletedSessions.filter(
-          (s) => s.completed_at !== null
-        ).length;
-        const plan = getWorkoutPlanById(planId);
-        const weeklyFrequency = plan?.weekly_frequency ?? 1;
-        const durationWeeks = plan?.duration_weeks ?? 1;
-        const calculatedWeek = Math.floor(completedCount / weeklyFrequency) + 1;
-        const currentWeek = Math.min(calculatedWeek, durationWeeks);
-
-        const templateCompletionCount = getCompletionCountForTemplate(sessionTemplateId);
-        const completedThisWeek = templateCompletionCount >= currentWeek;
-
-        if (completedThisWeek) {
-          const completedSessionForWeek = getCompletedSessionForTemplateWeek(
-            sessionTemplateId,
-            currentWeek
-          );
-          if (completedSessionForWeek) {
-            sessionId = completedSessionForWeek.id;
-            viewingCompletedSession = true;
-
-            const existingSets = getCompletedSetsBySessionId(sessionId);
-            if (existingSets.length > 0) {
-              const setsByExercise = new Map<number, SetData[]>();
-              existingSets.forEach((set) => {
-                if (!setsByExercise.has(set.exercise_id)) {
-                  setsByExercise.set(set.exercise_id, []);
-                }
-                const exerciseSet = setsByExercise.get(set.exercise_id)!;
-                exerciseSet.push({
-                  setNumber: set.set_number,
-                  weight: set.weight,
-                  reps: set.reps,
-                  isCompleted: true,
-                  isWarmup: set.is_warmup,
-                  completedAt: set.completed_at,
-                });
-              });
-              setsByExercise.forEach((sets) => {
-                sets.sort((a, b) => a.setNumber - b.setNumber);
-              });
-              setExerciseSets(setsByExercise);
-            }
-          } else {
-            const now = new Date().toISOString();
-            sessionId = insertCompletedSession({
-              workout_plan_id: planId,
-              session_template_id: sessionTemplateId,
-              started_at: now,
-              completed_at: null,
-              notes: null,
-            });
-          }
-        } else {
-          // Create new completed session record for the current week
-          const now = new Date().toISOString();
-          sessionId = insertCompletedSession({
-            workout_plan_id: planId,
-            session_template_id: sessionTemplateId,
-            started_at: now,
-            completed_at: null,
-            notes: null,
-          });
+            }))
+          : [];
+        setExerciseSets(groupWorkoutSets(sets));
+        setSession(template);
+        setWorkoutPlanId(planId);
+        setCompletedSessionId(id);
+        setIsViewingCompletedSession(Boolean(completed));
+        setIsLoading(false);
+      } catch (error) {
+        if (active) {
+          showAlert("Couldn’t open workout", error instanceof Error ? error.message : "Try again online.");
+          router.back();
         }
       }
-
-      setCompletedSessionId(sessionId);
-      setIsViewingCompletedSession(viewingCompletedSession);
-      setIsLoading(false);
-    } catch (error) {
-      console.error("Failed to load session:", error);
-      showAlert("Error", "Failed to load session");
-      router.back();
     }
+
+    void load(sessionTemplateId);
+    return () => { active = false; };
   }, [sessionTemplateId]);
+
+  useWorkoutRefresh(useCallback(() => {
+    if (!completedSessionId) return;
+    const latest = getCompletedSessionById(completedSessionId);
+    if (!latest) {
+      setClosedElsewhere(true);
+      setIsViewingCompletedSession(true);
+      return;
+    }
+    setExerciseSets(groupWorkoutSets(loadWorkoutSets(completedSessionId)));
+    setIsViewingCompletedSession(latest.completed_at !== null);
+  }, [completedSessionId]));
+
+  const unit = getCloudAccount() ? getCloudPreferences().unit_preference : "kg";
+  const previousWeight = previousSet ? weightInUnit(previousSet.weight, previousSet.unit, unit) : undefined;
 
   // Loading state
   if (isLoading || !session) {
@@ -501,7 +481,7 @@ export default function WorkoutSessionScreen() {
                 <View className="flex-row items-center gap-3">
                   <MaterialIcons name="history" size={20} color="#9db9a8" />
                   <Text className="text-sm font-medium text-white/90">
-                    Last Time: {previousSet.weight}kgs × {previousSet.reps} reps
+                    Last Time: {previousWeight} {unit} × {previousSet.reps} reps
                   </Text>
                 </View>
               </View>
@@ -510,14 +490,26 @@ export default function WorkoutSessionScreen() {
         </View>
 
         {/* Set Tracker */}
+        <CloudStatus />
+        {closedElsewhere && <Text className="text-text-muted px-4">This workout was discarded on another device.</Text>}
+        {!isViewingCompletedSession && (
+          <DiscardWorkout id={completedSessionId}
+            onDiscard={() => router.replace(workoutPlanId ? `/workout/${workoutPlanId}` : "/(tabs)")} />
+        )}
         <SetTracker
           targetSets={currentExercise.sets}
           targetReps={currentExercise.reps}
-          previousWeight={previousSet?.weight}
+          previousWeight={previousWeight}
           previousReps={previousSet?.reps}
           initialSets={exerciseSets.get(currentExercise.exercise_id)}
           isSessionFinished={isViewingCompletedSession}
           onSetsChange={handleSetsChange}
+          weightUnit={unit}
+          onSetEdit={(set) => {
+            if (getCloudAccount() && completedSessionId && !isViewingCompletedSession) {
+              saveWorkoutSet(completedSessionId, currentExercise.exercise_id, set);
+            }
+          }}
           testID="set-tracker"
         />
       </ScrollView>

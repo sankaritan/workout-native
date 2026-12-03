@@ -1,3 +1,5 @@
+import { getCloudAccount, startCloudWorkout } from "@/lib/cloud/client";
+import { showAlert } from "@/lib/utils/alert";
 import React, { useCallback, useEffect, useState } from "react";
 import { View, Text, ScrollView, Pressable, ActivityIndicator } from "react-native";
 import { useFocusEffect, useLocalSearchParams, router } from "expo-router";
@@ -60,28 +62,30 @@ export default function SingleWorkoutListScreen() {
     }, [loadData])
   );
 
-  const handleExercisePress = (exerciseId: number) => {
+  const handleExercisePress = async (exerciseId: number) => {
     if (!planId) return;
 
     const existingSession = getInProgressSingleSessionByExercise(planId, exerciseId);
     const exercise = getExerciseById(exerciseId);
     const now = new Date().toISOString();
 
-    const sessionId =
-      existingSession?.id ??
-      insertCompletedSession({
-        workout_plan_id: planId,
-        session_template_id: -1,
-        started_at: now,
-        completed_at: null,
-        notes: null,
-        session_type: "single",
-        exercise_id: exerciseId,
-        name: exercise?.name ?? "Quick workout",
-      });
-
-    // typedRoutes does not currently include this dynamic route in generated unions.
-    router.push(`/single-session/${sessionId}?planId=${planId}` as never);
+    try {
+      const sessionId = existingSession?.id ?? (getCloudAccount()
+        ? await startCloudWorkout({ planId, exerciseId })
+        : insertCompletedSession({
+            workout_plan_id: planId,
+            session_template_id: -1,
+            started_at: now,
+            completed_at: null,
+            notes: null,
+            session_type: "single",
+            exercise_id: exerciseId,
+            name: exercise?.name ?? "Quick workout",
+          }));
+      router.push(`/single-session/${sessionId}?planId=${planId}` as never);
+    } catch (error) {
+      showAlert("Couldn’t start workout", error instanceof Error ? error.message : "Try again online.");
+    }
   };
 
   if (isLoading) {

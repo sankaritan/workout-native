@@ -1,3 +1,5 @@
+import { weightInUnit } from "@/lib/cloud/units";
+import { getCloudAccount, useCloudRevision } from "@/lib/cloud/client";
 /**
  * Exercise History & Progress Screen
  * Shows strength progression over time with charts and historical data
@@ -22,6 +24,7 @@ import {
   isStorageInitialized,
   getExerciseById,
   getCompletedSetsByExerciseId,
+  getCloudPreferences,
 } from "@/lib/storage/storage";
 import type { Exercise, ExerciseSetCompleted } from "@/lib/storage/types";
 import { cn } from "@/lib/utils/cn";
@@ -40,6 +43,8 @@ interface SessionGroup {
 export default function ExerciseHistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const exerciseId = id ? parseInt(id, 10) : null;
+  const cloudRevision = useCloudRevision();
+  const unit = getCloudAccount() ? getCloudPreferences().unit_preference : "kg";
   const insets = useSafeAreaInsets();
 
   const [exercise, setExercise] = useState<Exercise | null>(null);
@@ -51,7 +56,7 @@ export default function ExerciseHistoryScreen() {
   // Load exercise and historical data
   useEffect(() => {
     loadExerciseHistory();
-  }, [exerciseId]);
+  }, [exerciseId, cloudRevision]);
 
   async function loadExerciseHistory() {
     if (!exerciseId) {
@@ -71,7 +76,9 @@ export default function ExerciseHistoryScreen() {
         return;
       }
 
-      const sets = getCompletedSetsByExerciseId(exerciseId);
+      const sets = getCompletedSetsByExerciseId(exerciseId).map((set) => ({
+        ...set, weight: weightInUnit(set.weight, set.unit, unit),
+      }));
 
       setExercise(exerciseData);
       setCompletedSets(sets);
@@ -236,7 +243,7 @@ export default function ExerciseHistoryScreen() {
               </View>
               <Text className="mt-2 text-2xl font-bold text-white tracking-tight">
                 {personalRecord.weight}
-                <Text className="text-sm font-normal text-gray-500"> kgs</Text>
+                <Text className="text-sm font-normal text-gray-500"> {unit}</Text>
               </Text>
               <Text className="text-xs text-gray-500">
                 {personalRecord.reps} reps
@@ -293,11 +300,11 @@ export default function ExerciseHistoryScreen() {
                         </Text>
                         <View className="h-1 w-1 rounded-full bg-gray-400" />
                         <Text className="text-xs text-gray-400">
-                          Max: {group.maxWeight} kgs
+                          Max: {group.maxWeight} {unit}
                         </Text>
                         <View className="h-1 w-1 rounded-full bg-gray-400" />
                         <Text className="text-xs text-gray-400">
-                          Volume: {group.totalVolume} kgs
+                          Volume: {group.totalVolume} {unit}
                         </Text>
                       </View>
                     </View>
@@ -313,7 +320,7 @@ export default function ExerciseHistoryScreen() {
                             Set {set.set_number}
                           </Text>
                           <Text className="text-sm font-medium text-white">
-                            {set.weight} kgs × {set.reps} reps
+                            {set.weight} {unit} × {set.reps} reps
                           </Text>
                         </View>
                       ))}

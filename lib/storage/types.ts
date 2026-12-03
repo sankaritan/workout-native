@@ -100,6 +100,7 @@ export interface ExerciseSetCompleted {
   set_number: number;
   weight: number; // lbs or kg
   reps: number;
+  unit?: "kg" | "lbs";
   is_warmup: boolean;
   completed_at: string; // ISO datetime string
 }

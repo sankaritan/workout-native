@@ -1,3 +1,5 @@
+import { getCloudAccount } from "@/lib/cloud/client";
+import { getCloudPreferences, setCloudPreferences } from "@/lib/storage/storage";
 /**
  * Type-safe AsyncStorage wrapper for user preferences
  */
@@ -38,6 +40,7 @@ const DEFAULTS: Preferences = {
  * @returns true if onboarding completed, false otherwise
  */
 export async function getOnboardingCompleted(): Promise<boolean> {
+  if (getCloudAccount()) return getCloudPreferences().onboarding_completed;
   try {
     const value = await AsyncStorage.getItem(KEYS.ONBOARDING_COMPLETED);
     if (value === null) {
@@ -55,6 +58,7 @@ export async function getOnboardingCompleted(): Promise<boolean> {
  * @param completed - true if onboarding completed
  */
 export async function setOnboardingCompleted(completed: boolean): Promise<void> {
+  if (getCloudAccount()) return setCloudPreferences({ onboarding_completed: completed });
   try {
     await AsyncStorage.setItem(
       KEYS.ONBOARDING_COMPLETED,
@@ -75,6 +79,7 @@ export async function setOnboardingCompleted(completed: boolean): Promise<void> 
  * @returns 'lbs' or 'kg'
  */
 export async function getUnitPreference(): Promise<"lbs" | "kg"> {
+  if (getCloudAccount()) return getCloudPreferences().unit_preference;
   try {
     const value = await AsyncStorage.getItem(KEYS.UNIT_PREFERENCE);
     if (value === null) {
@@ -97,6 +102,7 @@ export async function getUnitPreference(): Promise<"lbs" | "kg"> {
  * @param unit - 'lbs' or 'kg'
  */
 export async function setUnitPreference(unit: "lbs" | "kg"): Promise<void> {
+  if (getCloudAccount()) return setCloudPreferences({ unit_preference: unit });
   try {
     await AsyncStorage.setItem(KEYS.UNIT_PREFERENCE, unit);
   } catch (error) {

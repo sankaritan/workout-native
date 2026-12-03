@@ -652,12 +652,5 @@ export function saveWorkoutProgram(program: WorkoutProgram): number {
     });
   });
 
-  console.log(`Workout plan saved with ID: ${planId}`);
-  console.log(`Program: ${program.name}`);
-  console.log(`Sessions: ${program.sessions.length}`);
-  program.sessions.forEach((session, i) => {
-    console.log(`  Session ${i + 1}: ${session.name} - ${session.exercises.length} exercises`);
-  });
-
   return planId;
 }

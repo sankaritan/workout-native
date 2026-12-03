@@ -1,3 +1,4 @@
+import { useCloudRevision } from "@/lib/cloud/client";
 /**
  * Workout Plan Detail Screen
  * Shows detailed view of a specific workout plan with progress, sessions, and actions
@@ -23,6 +24,7 @@ import type { WorkoutPlan, WorkoutSessionTemplate, WorkoutSessionCompleted } fro
 import { cn } from "@/lib/utils/cn";
 
 export default function WorkoutDetailScreen() {
+  const cloudRevision = useCloudRevision();
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [plan, setPlan] = useState<WorkoutPlan | null>(null);
@@ -35,7 +37,7 @@ export default function WorkoutDetailScreen() {
 
   useEffect(() => {
     loadWorkoutData();
-  }, [id]);
+  }, [id, cloudRevision]);
 
   // Reload data when screen comes into focus (e.g., after finishing a workout)
   useFocusEffect(

@@ -133,6 +133,8 @@ export interface SetTrackerProps {
   allowEditingCompleted?: boolean;
   /** Callback when set data changes */
   onSetsChange: (sets: SetData[]) => void;
+  onSetEdit?: (set: SetData) => void;
+  weightUnit?: "kg" | "lbs";
   /** Test ID */
   testID?: string;
 }
@@ -146,6 +148,8 @@ export function SetTracker({
   isSessionFinished = false,
   allowEditingCompleted = false,
   onSetsChange,
+  onSetEdit,
+  weightUnit = "kg",
   testID,
 }: SetTrackerProps) {
   // Track the last sets we notified parent about to prevent sync loop
@@ -206,6 +210,13 @@ export function SetTracker({
   // Find current active set (first incomplete)
   const activeSetIndex = sets.findIndex((s) => !s.isCompleted);
 
+  function editSets(update: (previous: SetData[]) => SetData[], index: number) {
+    const next = update(sets);
+    setSets(next);
+    const edited = next[index];
+    if (edited && edited !== sets[index]) onSetEdit?.(edited);
+  }
+
   /**
    * Update set data
    */
@@ -214,13 +225,14 @@ export function SetTracker({
     field: keyof SetData,
     value: number | boolean | null | string,
   ) => {
-    setSets((prev) =>
+    editSets((prev) =>
       prev.map((set, i) => {
         if (i !== index) {
           return set;
         }
         return { ...set, [field]: value };
       }),
+      index,
     );
   };
 
@@ -230,10 +242,11 @@ export function SetTracker({
   const updateWeight = (index: number, text: string) => {
     const normalizedText = text.replace(",", ".");
     if (normalizedText === "") {
-      setSets((prev) =>
+      editSets((prev) =>
         prev.map((set, i) =>
           i === index ? { ...set, weight: null, weightText: "" } : set,
         ),
+        index,
       );
       return;
     }
@@ -243,7 +256,7 @@ export function SetTracker({
     }
 
     const parsedWeight = parseFloat(normalizedText);
-    setSets((prev) =>
+    editSets((prev) =>
       prev.map((set, i) =>
         i === index
           ? {
@@ -253,6 +266,7 @@ export function SetTracker({
             }
           : set,
       ),
+      index,
     );
   };
 
@@ -261,7 +275,7 @@ export function SetTracker({
    */
   const completeSet = (index: number) => {
     const completedAt = new Date().toISOString();
-    setSets((prev) => {
+    editSets((prev) => {
       const currentSet = prev[index];
       if (currentSet.weight === null || currentSet.reps === null) {
         return prev;
@@ -293,14 +307,14 @@ export function SetTracker({
         }
         return set;
       });
-    });
+    }, index);
   };
 
   /**
    * Adjust weight by delta (for +/- buttons)
    */
   const adjustWeight = (index: number, delta: number) => {
-    setSets((prev) =>
+    editSets((prev) =>
       prev.map((set, i) => {
         if (i === index) {
           const currentWeight = set.weight ?? 0;
@@ -313,6 +327,7 @@ export function SetTracker({
         }
         return set;
       }),
+      index,
     );
   };
 
@@ -320,7 +335,7 @@ export function SetTracker({
    * Adjust reps by delta (for +/- buttons)
    */
   const adjustReps = (index: number, delta: number) => {
-    setSets((prev) =>
+    editSets((prev) =>
       prev.map((set, i) => {
         if (i === index) {
           const currentReps = set.reps ?? 0;
@@ -329,6 +344,7 @@ export function SetTracker({
         }
         return set;
       }),
+      index,
     );
   };
 
@@ -336,7 +352,7 @@ export function SetTracker({
    * Add a new set
    */
   const addSet = () => {
-    setSets((prev) => [
+    editSets((prev) => [
       ...prev,
       {
         setNumber: prev.length + 1,
@@ -346,7 +362,7 @@ export function SetTracker({
         isCompleted: false,
         isWarmup: false,
       },
-    ]);
+    ], sets.length);
   };
 
   return (
@@ -360,7 +376,7 @@ export function SetTracker({
         </View>
         <View style={{ width: 60 }}>
           <Text className="text-[10px] uppercase tracking-wider font-bold text-text-muted text-center">
-            kgs
+            {weightUnit === "kg" ? "kgs" : "lbs"}
           </Text>
         </View>
         <View style={{ width: 64 }}>
@@ -384,7 +400,7 @@ export function SetTracker({
       {sets.map((set, index) => {
         const isActive = index === activeSetIndex;
         const isCompleted = set.isCompleted;
-        const isReadOnly = set.isCompleted && !allowEditingCompleted && !set.isWarmup;
+        const isReadOnly = isSessionFinished || (set.isCompleted && !allowEditingCompleted && !set.isWarmup);
         const isFuture = index > activeSetIndex && activeSetIndex !== -1;
 
         return (
@@ -556,6 +572,7 @@ export function SetTracker({
 
       {/* Add Set Button */}
       <Pressable
+        disabled={isSessionFinished}
         onPress={addSet}
         testID="add-set-button"
         className="flex-row items-center justify-center gap-2 py-3 mt-2 rounded-lg border border-dashed"

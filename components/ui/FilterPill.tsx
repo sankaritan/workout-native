@@ -9,14 +9,18 @@ import { cn } from "@/lib/utils/cn";
 
 interface FilterPillProps {
   label: string;
+  accessibilityLabel?: string;
   selected: boolean;
   onToggle: () => void;
 }
 
-export function FilterPill({ label, selected, onToggle }: FilterPillProps) {
+export function FilterPill({ label, accessibilityLabel, selected, onToggle }: FilterPillProps) {
   return (
     <Pressable
       onPress={onToggle}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected }}
       className={cn(
         "px-4 py-2 rounded-full",
         selected

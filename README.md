@@ -12,7 +12,6 @@ A fitness/workout planning and tracking application built with Expo (React Nativ
 > 
 > 1. This started as a learning project and it probably shows! 
 > 1. Security bugs are likely chilling in the codebase, mobile testing has been... let's call it "selective"
-> 1. There's no backend because who needs one? Just backup and restore your data locally like it's 2010.
 
 Workout App helps you design, track, and analyze your fitness journey with three core capabilities. Create personalized workout plans through an intuitive wizard that generates scientifically-backed programs based on your weekly frequency, available equipment, and training focus. Choose between hypertrophy, strength, or endurance goals, and select program durations from 4 to 12 weeks.
 
@@ -60,9 +59,10 @@ A 5-step wizard generates personalized workout plans:
 
 ### Data Management
 
-- **Local Storage** - All data persisted on-device via AsyncStorage
-- **Backup/Restore** - Export all data to JSON file, import on any device
-- **No Account Required** - Zero backend, zero signup, your data stays yours
+- **Private accounts** with Google sign-in for approved Gmail addresses.
+- **Cloud sync** for plans, history, preferences, and workouts in progress.
+- **Offline logging** in an open workout. Pending changes upload on reconnect. The last edit accepted by the server wins for a set.
+- **Data export** from Settings.
 
 ### Exercise Library
 
@@ -74,8 +74,8 @@ A 5-step wizard generates personalized workout plans:
 - **Language**: TypeScript (strict mode)
 - **Routing**: Expo Router (file-based routing)
 - **Styling**: NativeWind v4 (Tailwind CSS for React Native)
-- **Storage**: AsyncStorage with in-memory caching
-- **Backup**: expo-file-system, expo-document-picker, expo-sharing
+- **Storage**: Cloudflare D1 behind Pages Functions, with an encrypted IndexedDB queue for pending edits
+- **Authentication**: Google via Cloudflare Access
 - **Drag & Drop**: @dnd-kit (web), react-native-draggable-flatlist (native)
 - **Charts**: Custom SVG-based ProgressChart component
 - **Testing**: Jest + React Native Testing Library
@@ -84,7 +84,7 @@ A 5-step wizard generates personalized workout plans:
 
 ## Prerequisites
 
-- **Node.js** 20.19.4 or later is required by React Native.
+- **Node.js** 22.13 or later is required for the SQLite API tests.
 - **npm**: Comes with Node.js
 - **nvm** (optional but recommended): For managing Node versions
 
@@ -107,21 +107,9 @@ Otherwise, download and install the LTS release from [nodejs.org](https://nodejs
 npm install
 ```
 
-### 3. Configure Optional Env Vars (Strava)
+### 3. Start the development server
 
-If you want to use Strava connect/sync locally, create a local env file:
-
-```bash
-cp .env.example .env.local
-# then edit .env.local and set EXPO_PUBLIC_STRAVA_SYNC_API_BASE_URL
-```
-
-Notes:
-- The variable name must be exactly `EXPO_PUBLIC_STRAVA_SYNC_API_BASE_URL` (uppercase).
-- Restart Expo after changing env vars (`npm start -- --clear`).
-- If this value is missing, Strava connect is intentionally disabled.
-
-### 4. Start Development Server
+The Expo development build uses local storage. In **Settings → Development data**, use **Seed sample data** to replace local workouts with a fictional plan and history, or **Clear local data** to start fresh with the built-in exercise catalog. These controls are available only in development.
 
 ```bash
 npm start
@@ -308,126 +296,7 @@ npx expo start -c
 
 ## Deployment
 
-The app is deployed to **Cloudflare Pages** with **Cloudflare Zero Trust Access** for authentication. Infrastructure is managed declaratively using **Terraform**.
-
-### Deploy via Cloudflare Pages (Automatic)
-
-The app automatically deploys to Cloudflare Pages on every push to `main`:
-
-1. **Push to GitHub**: `git push origin main`
-2. **Cloudflare Pages builds**: Runs `npm run build:web` automatically
-3. **Deploy**: Published to `workout-native.pages.dev`
-4. **Access Control**: Protected by Zero Trust Access (Google OAuth)
-
-### Infrastructure as Code (Terraform)
-
-All Cloudflare infrastructure (Pages project, Access application, Access policies) is managed via Terraform in the `terraform/` directory.
-
-#### Quick Start
-
-```bash
-cd terraform
-
-# 1. Copy example config and fill in your values
-cp terraform.tfvars.example terraform.tfvars
-
-# 2. Set your Cloudflare API token (or add it to terraform.tfvars)
-export CLOUDFLARE_API_TOKEN="your-token-here"
-
-# 3. Initialize Terraform
-terraform init
-
-# 4. Preview changes
-terraform plan
-
-# 5. Apply infrastructure changes
-terraform apply
-```
-
-#### Test Infrastructure as Code
-
-To verify Terraform correctly manages your infrastructure, try this safe test:
-
-```bash
-cd terraform
-
-# Make a small, useful change (reduce session duration for better security)
-# Edit main.tf: change session_duration from "12h" to "8h" in
-# cloudflare_zero_trust_access_application resource
-
-# Preview the change
-terraform plan
-# Should show: session_duration = "12h" -> "8h"
-
-# Apply the change
-terraform apply
-
-# Verify the change worked:
-terraform state show cloudflare_zero_trust_access_application.app | grep session_duration
-# Should show: session_duration = "8h"
-
-# Verify in Cloudflare dashboard:
-# Zero Trust > Access > Applications > Workout Native
-# Should show "Session Duration: 8 hours"
-
-# Optional: revert to 12h if desired
-# Edit main.tf back to session_duration = "12h"
-# Run: terraform apply
-```
-
-This test proves that:
-- ✅ Terraform can modify live infrastructure
-- ✅ Changes are applied safely (in-place update, non-destructive)
-- ✅ State is tracked correctly
-- ✅ Cloudflare API responds to Terraform commands
-
-#### API Token Setup
-
-To use Terraform, you need a Cloudflare API token with these permissions:
-
-- **Account: Cloudflare Pages: Edit**
-- **Account: Access: Apps and Policies: Edit**
-- **Account: Access: Apps and Policies: Read**
-- **Account: Workers Scripts: Edit**
-- **Account: Workers KV Storage: Edit**
-- **Account: Account Settings: Read**
-- **Zone: Workers Routes: Edit** (only if using `strava_sync_route_pattern`)
-
-Create your token at: Cloudflare Dashboard → My Profile → API Tokens
-
-Then either:
-1. Export as environment variable: `export CLOUDFLARE_API_TOKEN="your-token"`
-2. Add to `terraform/terraform.tfvars`: `cloudflare_api_token = "your-token"` (not recommended)
-
-### Strava Sync Backend (Terraform)
-
-Strava sync is implemented with a Cloudflare Worker + KV namespace and managed in Terraform (`terraform/strava_sync.tf`).
-
-1. Apply Terraform once to create Worker + KV (you can keep Strava vars empty at this stage):
-   - `cd terraform`
-   - `terraform plan`
-   - `terraform apply`
-2. Get your Worker host from Cloudflare (Workers dashboard), for example:
-   - `strava-sync-worker.<subdomain>.workers.dev`
-3. Create/update your Strava app:
-   - Authorization Callback Domain = Worker host (domain only, no protocol/path)
-4. Set Strava variables in local `terraform.tfvars` and re-apply:
-   - `strava_client_id`
-   - `strava_client_secret`
-   - `strava_redirect_uri` = `https://<worker-host>/strava/callback`
-   - `strava_callback_success_url` (recommended for web/PWA): `https://<your-pages-host>/settings`
-   - `strava_sync_api_base_url` = `https://<worker-host>`
-   - optionally `strava_sync_route_pattern` and `strava_sync_zone_id` if attaching to a custom domain route
-   - run `terraform apply` again so secrets are written to Worker and Pages env vars are updated
-5. Trigger a new Pages deployment after the Terraform apply so the new `EXPO_PUBLIC_*` value is baked into the build.
-
-The app Settings screen includes Strava connect/disconnect and an auto-sync toggle.
-Auto-sync is **off by default**.
-There is also a **Sync All History** action in Settings to backfill previously completed sessions to Strava.
-Each completed set contributes **4 minutes** to Strava activity duration.
-
-For web/iOS Home Screen mode, Strava connect uses same-window redirect (not popup) to avoid popup blocking.
-The app also sends a runtime `return_to` URL during connect, so after OAuth callback the worker redirects back to the page where connect was started.
+Production runs on Cloudflare Pages with Google sign-in. Follow the [cloud setup and recovery guide](docs/cloud-deployment.md) to provision D1, configure the Gmail allowlist, and check the release. Browser and iOS Home Screen users start with a fresh cloud account. On the first successful load, the app clears legacy workout data on that browser.
 
 ## Contributing
 

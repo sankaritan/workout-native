@@ -1,3 +1,5 @@
+import { weightInUnit } from "@/lib/cloud/units";
+import { DiscardWorkout } from "@/components/DiscardWorkout";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { View, Text, Pressable, ScrollView } from "react-native";
 import { useLocalSearchParams, router } from "expo-router";
@@ -6,7 +8,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BackButton } from "@/components/BackButton";
 import { SetTracker, type SetData } from "@/components/SetTracker";
 import { showAlert } from "@/lib/utils/alert";
-import { syncCompletedSessionToStrava } from "@/lib/strava/sync";
+import { CloudStatus } from "@/components/CloudStatus";
+import { getCloudAccount, waitForLocalSave } from "@/lib/cloud/client";
+import { closeWorkout, loadWorkoutSets, saveWorkoutSet, useWorkoutRefresh } from "@/lib/cloud/workout";
+import { getCloudPreferences } from "@/lib/storage/storage";
 import {
   deleteCompletedSession,
   deleteCompletedSetsBySessionId,
@@ -58,6 +63,7 @@ export default function SingleSessionScreen() {
   const [targetSets, setTargetSets] = useState(DEFAULT_TARGET_SETS);
   const [targetReps, setTargetReps] = useState(DEFAULT_TARGET_REPS);
   const [isViewingCompletedSession, setIsViewingCompletedSession] = useState(false);
+  const [closedElsewhere, setClosedElsewhere] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   const loadSession = useCallback(async () => {
@@ -99,6 +105,10 @@ export default function SingleSessionScreen() {
         setTargetReps(DEFAULT_TARGET_REPS);
       }
 
+      if (getCloudAccount()) {
+        setExerciseSets(loadWorkoutSets(existingSession.id));
+        return;
+      }
       const existingSets = getCompletedSetsBySessionId(existingSession.id);
       if (existingSets.length > 0) {
         const mappedSets = existingSets
@@ -200,7 +210,7 @@ export default function SingleSessionScreen() {
     []
   );
 
-  const handleBack = useCallback(() => {
+  const handleBack = useCallback(async () => {
     if (!session) {
       goBack();
       return;
@@ -211,6 +221,14 @@ export default function SingleSessionScreen() {
       return;
     }
 
+    if (getCloudAccount()) {
+      if (!await waitForLocalSave()) {
+        showAlert("Workout has unsaved edits", "Check sync in Settings before leaving.");
+        return;
+      }
+      goBack(session.workout_plan_id);
+      return;
+    }
     if (!hasCompletedSets) {
       deleteCompletedSession(session.id);
     } else {
@@ -220,7 +238,7 @@ export default function SingleSessionScreen() {
     goBack(session.workout_plan_id);
   }, [goBack, hasCompletedSets, isViewingCompletedSession, persistSets, session]);
 
-  const handleFinish = useCallback(() => {
+  const handleFinish = useCallback(async () => {
     if (isViewingCompletedSession) {
       return;
     }
@@ -230,14 +248,14 @@ export default function SingleSessionScreen() {
       return;
     }
 
-    const persisted = persistSets(true);
-    if (session && persisted.completedAtIso) {
-      void syncCompletedSessionToStrava({
-        completedSessionId: session.id,
-        completedAtIso: persisted.completedAtIso,
-        completedSetCount: persisted.completedSetCount,
-        activityType: "single",
-      });
+    if (getCloudAccount() && session) {
+      closeWorkout(session.id);
+      if (!await waitForLocalSave()) {
+        showAlert("Workout has unsaved edits", "Check sync in Settings before leaving.");
+        return;
+      }
+    } else {
+      persistSets(true);
     }
     if (session) {
       router.replace(`/workout/${session.workout_plan_id}`);
@@ -249,6 +267,21 @@ export default function SingleSessionScreen() {
   const handleSetsChange = useCallback((sets: SetData[]) => {
     setExerciseSets(sets);
   }, []);
+
+  useWorkoutRefresh(useCallback(() => {
+    if (!sessionId) return;
+    const latest = getSingleSessionById(sessionId);
+    if (!latest) {
+      setClosedElsewhere(true);
+      setIsViewingCompletedSession(true);
+      return;
+    }
+    setExerciseSets(loadWorkoutSets(sessionId));
+    setIsViewingCompletedSession(latest.completed_at !== null);
+  }, [sessionId]));
+
+  const unit = getCloudAccount() ? getCloudPreferences().unit_preference : "kg";
+  const previousWeight = previousSet ? weightInUnit(previousSet.weight, previousSet.unit, unit) : undefined;
 
   if (isLoading || !session || !exercise) {
     return (
@@ -324,14 +357,23 @@ export default function SingleSessionScreen() {
           </Text>
         </View>
 
+        <CloudStatus />
+        {closedElsewhere && <Text className="text-text-muted px-4">This workout was discarded on another device.</Text>}
+        {!isViewingCompletedSession && (
+          <DiscardWorkout id={session.id} onDiscard={() => goBack(session.workout_plan_id)} />
+        )}
         <SetTracker
           targetSets={targetSets}
           targetReps={targetReps}
-          previousWeight={previousSet?.weight ?? undefined}
+          previousWeight={previousWeight}
           previousReps={previousSet?.reps ?? undefined}
           initialSets={exerciseSets}
           isSessionFinished={isViewingCompletedSession}
           onSetsChange={handleSetsChange}
+          weightUnit={unit}
+          onSetEdit={(set) => {
+            if (getCloudAccount() && !isViewingCompletedSession) saveWorkoutSet(session.id, exercise.id, set);
+          }}
           testID="single-set-tracker"
         />
       </ScrollView>

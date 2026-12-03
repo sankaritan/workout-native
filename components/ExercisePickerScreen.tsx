@@ -14,10 +14,11 @@ import { getAllExercises } from "@/lib/storage/storage";
 import { filterExercisesByEquipment, filterExercisesByMuscleGroups } from "@/lib/workout-generator/exercise-selector";
 import type { Exercise, Equipment, MuscleGroup } from "@/lib/storage/types";
 
-const MUSCLE_GROUPS: MuscleGroup[] = ["Chest", "Back", "Shoulders", "Arms", "Legs", "Core"];
+export const MUSCLE_GROUPS: MuscleGroup[] = ["Chest", "Back", "Shoulders", "Arms", "Legs", "Core"];
 
 export interface ExercisePickerScreenProps {
   title: string;
+  action?: React.ReactNode;
   subtitle?: string;
   equipment?: Equipment[] | null;
   excludedExerciseIds?: number[];
@@ -34,6 +35,7 @@ export interface ExercisePickerScreenProps {
 
 export function ExercisePickerScreen({
   title,
+  action,
   subtitle,
   equipment,
   excludedExerciseIds,
@@ -154,6 +156,7 @@ export function ExercisePickerScreen({
           paddingBottom: insets.bottom + 24,
         }}
       >
+        {action}
         {maxLimitReached ? (
           <View className="items-center justify-center py-12">
             <MaterialIcons name="block" size={48} color="#6b8779" />

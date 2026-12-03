@@ -1,3 +1,5 @@
+import { cloudCanEditPlan, getCloudAccount, waitForLocalSave } from "@/lib/cloud/client";
+import { showAlert } from "@/lib/utils/alert";
 /**
  * Plan Review Screen
  * Step 5 of 5 - Shows generated workout plan with accept/regenerate options
@@ -85,8 +87,11 @@ export default function PlanReviewScreen() {
    * Handle accept plan button press
    * Save the current (possibly modified) program and navigate to it
    */
-  const handleAcceptPlan = () => {
-    console.log("Plan accepted!");
+  const handleAcceptPlan = async () => {
+    if (!cloudCanEditPlan()) {
+      showAlert("Connect to save your plan", "Your changes are still in the wizard.");
+      return;
+    }
 
     if (!generatedProgram) {
       console.error("No program to save");
@@ -108,6 +113,10 @@ export default function PlanReviewScreen() {
 
     // Save the current program state (includes any reordering/swaps)
     const finalPlanId = saveWorkoutProgram(normalizedProgram);
+    if (getCloudAccount() && !await waitForLocalSave()) {
+      showAlert("Couldn’t save the plan on this phone", "Check sync in Settings.");
+      return;
+    }
 
     // Reset wizard state
     resetState();

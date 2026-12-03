@@ -1,5 +1,5 @@
 import React from "react";
-import { screen, fireEvent } from "@testing-library/react-native";
+import { screen, fireEvent, waitFor } from "@testing-library/react-native";
 import { renderWithWizard, mockMaterialIcons } from "@/__tests__/test-utils";
 
 // Mock expo-router with custom mockRouterBack
@@ -24,6 +24,8 @@ mockMaterialIcons();
 
 // Mock storage to return test exercises
 jest.mock("@/lib/storage/storage", () => ({
+  insertExercise: jest.fn().mockReturnValue(11),
+  getExerciseById: jest.fn(),
   getAllExercises: jest.fn().mockReturnValue([
     { id: 1, name: "Bench Press", muscle_group: "Chest", muscle_groups: ["Chest", "Shoulders", "Arms"], equipment_required: "Barbell", priority: 1, description: "Compound chest exercise" },
     { id: 2, name: "Push-up", muscle_group: "Chest", muscle_groups: ["Chest", "Arms"], equipment_required: "Bodyweight", priority: 3, description: "Bodyweight chest exercise" },
@@ -101,4 +103,20 @@ describe("Add Exercise Screen", () => {
       expect(elements[0]).toBeTruthy();
     });
   });
+});
+
+it("saves a named custom exercise and adds it to the plan", async () => {
+  const AddExerciseScreen = require("@/app/wizard/add-exercise").default;
+  mockRouterBack.mockClear();
+  const { insertExercise, getExerciseById } = require("@/lib/storage/storage");
+  getExerciseById.mockReturnValue({ id: 11, name: "Band row", muscle_groups: ["Back"] });
+  renderWithWizard(<AddExerciseScreen />);
+  fireEvent.press(screen.getByText("Create custom exercise"));
+  fireEvent.changeText(screen.getByLabelText("Exercise name"), "Band row");
+  fireEvent.press(screen.getByLabelText("Primary muscle: Back"));
+  fireEvent.press(screen.getByText("Save and add"));
+  await waitFor(() => expect(mockRouterBack).toHaveBeenCalled());
+  expect(insertExercise).toHaveBeenCalledWith(expect.objectContaining({
+    name: "Band row", muscle_group: "Back",
+  }));
 });

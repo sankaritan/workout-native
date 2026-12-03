@@ -6,6 +6,8 @@
  * Data is stored as JSON in AsyncStorage.
  */
 
+import { changesBetween, cloudCanEditPlan, getCloudAccount, queueChanges } from "@/lib/cloud/client";
+import { entityKinds, type CloudRecord, type LoggedSet } from "@/lib/cloud/model";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type {
   Exercise,
@@ -73,6 +75,84 @@ let cache: {
   },
   initialized: false,
 };
+
+let cloudCatalog: Exercise[] = [];
+let cloudBaseline: CloudRecord[] = [];
+let loggedSets: LoggedSet[] = [];
+let metadataScheduled = false;
+let initializingLocalReset = false;
+
+export function projectCloudStorage(rows: CloudRecord[], catalog = cloudCatalog) {
+  cloudCatalog = catalog;
+  cloudBaseline = rows;
+  const records = <T,>(kind: CloudRecord["kind"]) =>
+    rows.filter((row) => row.kind === kind && row.value).map((row) => ({ ...row.value })) as T[];
+  cache.exercises = [...catalog, ...records<Exercise>("exercises")];
+  cache.workoutPlans = records<WorkoutPlan>("workoutPlans");
+  cache.sessionTemplates = records<WorkoutSessionTemplate>("sessionTemplates");
+  cache.exerciseTemplates = records<SessionExerciseTemplate>("exerciseTemplates");
+  cache.completedSessions = records<WorkoutSessionCompleted>("completedSessions");
+  loggedSets = records<LoggedSet>("sets");
+  cache.completedSets = loggedSets.flatMap((set, index) =>
+    set.isCompleted && set.weight !== null && set.reps !== null && set.completedAt ? [{
+      id: index + 1,
+      completed_session_id: set.sessionId,
+      exercise_id: set.exerciseId,
+      set_number: set.setNumber,
+      weight: set.weight,
+      reps: set.reps,
+      is_warmup: set.isWarmup ?? false,
+      completed_at: set.completedAt,
+      unit: set.unit,
+    }] : [],
+  );
+  cache.initialized = true;
+}
+
+export function getLoggedSets(sessionId: number) {
+  const active = cache.completedSessions.find((session) => session.id === sessionId)?.completed_at === null;
+  return loggedSets.filter((set) => set.sessionId === sessionId && (active || set.isCompleted))
+    .sort((a, b) => a.setNumber - b.setNumber);
+}
+
+export function getCloudPreferences() {
+  const value = cloudBaseline.find((row) => row.kind === "preferences")?.value;
+  return {
+    onboarding_completed: value?.onboarding_completed === true,
+    unit_preference: value?.unit_preference === "lbs" ? "lbs" as const : "kg" as const,
+  };
+}
+
+export function setCloudPreferences(changes: Partial<ReturnType<typeof getCloudPreferences>>) {
+  flushMetadata();
+  if (!cloudCanEditPlan()) throw new Error("Connect to save account preferences.");
+  queueChanges([{ kind: "preferences", key: "personal", value: { ...getCloudPreferences(), ...changes } }]);
+}
+
+function flushMetadata() {
+  if (!metadataScheduled) return;
+  metadataScheduled = false;
+  if (!getCloudAccount()) return;
+  const rows = entityKinds.filter((kind) => kind !== "completedSessions").flatMap((kind) =>
+    cache[kind].filter((row) => kind !== "exercises" || row.id > cloudCatalog.length)
+      .map((value): CloudRecord => ({ kind, key: String(value.id), value: { ...value } })),
+  );
+  queueChanges(changesBetween(cloudBaseline, rows));
+}
+
+export async function clearLegacyWorkoutData() {
+  const marker = "workout-cloud-fresh-start";
+  if (localStorage.getItem(marker)) return false;
+  const keys = [...Object.values(KEYS),
+    ...["onboarding_completed", "unit_preference", "strava_sync_enabled", "strava_connected",
+      "strava_install_id", "strava_sync_token", "strava_last_sync_at", "strava_last_sync_error",
+      "strava_sync_outbox"].map((key) => `@workout_app:${key}`),
+  ];
+  const found = (await AsyncStorage.multiGet(keys)).some(([, value]) => value !== null);
+  await AsyncStorage.multiRemove(keys);
+  localStorage.setItem(marker, "1");
+  return found;
+}
 
 // ============================================================================
 // Initialization
@@ -156,6 +236,14 @@ export async function initStorage(): Promise<void> {
  * Persist cache to AsyncStorage (call after modifications)
  */
 async function persistCache(): Promise<void> {
+  if (initializingLocalReset) return;
+  if (getCloudAccount()) {
+    if (!metadataScheduled) {
+      metadataScheduled = true;
+      queueMicrotask(flushMetadata);
+    }
+    return;
+  }
   try {
     await AsyncStorage.multiSet([
       [KEYS.exercises, JSON.stringify(cache.exercises)],
@@ -173,9 +261,11 @@ async function persistCache(): Promise<void> {
 }
 
 /**
- * Reset storage - clears all data
+ * Reset local workout storage and optionally initialize a replacement before saving.
  */
-export async function resetStorage(): Promise<void> {
+export async function resetStorage(initialize?: () => void): Promise<void> {
+  if (getCloudAccount()) throw new Error("Reset is only available for local storage.");
+  const previous = cache;
   cache = {
     exercises: [],
     workoutPlans: [],
@@ -193,8 +283,17 @@ export async function resetStorage(): Promise<void> {
     },
     initialized: true,
   };
-  await persistCache();
-  console.log("Storage reset successfully");
+  try {
+    initializingLocalReset = true;
+    initialize?.();
+    initializingLocalReset = false;
+    await persistCache();
+  } catch (error) {
+    cache = previous;
+    throw error;
+  } finally {
+    initializingLocalReset = false;
+  }
 }
 
 // Helper to ensure storage is initialized
@@ -206,6 +305,11 @@ function ensureInitialized(): void {
 
 // Generate next ID for a table
 function getNextId(table: keyof IdCounters): number {
+  if (getCloudAccount()) {
+    if (!cloudCanEditPlan()) throw new Error("Connect to save changes.");
+    const entropy = crypto.getRandomValues(new Uint32Array(2));
+    return (entropy[0] & 0xfffff) * 4294967296 + entropy[1] + 10000;
+  }
   cache.idCounters[table]++;
   return cache.idCounters[table];
 }
@@ -577,8 +681,11 @@ export function getCompletedSetsBySessionId(sessionId: number): ExerciseSetCompl
 
 export function getCompletedSetsByExerciseId(exerciseId: number): ExerciseSetCompleted[] {
   ensureInitialized();
+  const finished = getCloudAccount() ?
+    new Set(cache.completedSessions.filter((session) => session.completed_at !== null).map((session) => session.id)) :
+    null;
   return cache.completedSets
-    .filter((s) => s.exercise_id === exerciseId)
+    .filter((s) => s.exercise_id === exerciseId && (!finished || finished.has(s.completed_session_id)))
     .sort((a, b) => new Date(b.completed_at).getTime() - new Date(a.completed_at).getTime());
 }
 

@@ -1,23 +1,10 @@
-cloudflare_account_id     = ""
-pages_project_name        = ""
-access_application_id     = ""
-access_policy_name        = ""
-access_policy_precedence  = 1
-access_policy_include_emails  = []
-access_policy_include_domains = []
+cloudflare_account_id        = "<cloudflare-account-id>"
+pages_project_name           = "<existing-pages-project-name>"
+access_team_name             = "<zero-trust-team-name>"
+access_policy_include_emails = ["<personal-address>@gmail.com"]
 
-# Optional: put API token here (not recommended). Prefer exporting CLOUDFLARE_API_TOKEN env var.
-# cloudflare_api_token = ""
+# Reuse an existing Google provider from this Zero Trust organization.
+google_identity_provider_id = "<google-identity-provider-id>"
 
-# Strava sync worker configuration
-strava_sync_worker_name       = "strava-sync-worker"
-strava_sync_kv_namespace_title = "strava_sync_state"
-strava_sync_route_pattern     = ""
-strava_sync_zone_id           = ""
-
-# Keep these as secrets in env-specific tfvars, not committed
-strava_client_id              = ""
-strava_client_secret          = ""
-strava_redirect_uri           = ""
-strava_callback_success_url   = ""
-strava_sync_api_base_url      = ""
+# To create a provider instead, omit google_identity_provider_id and supply
+# google_oauth_client_id and TF_VAR_google_oauth_client_secret privately.

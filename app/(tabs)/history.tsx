@@ -1,3 +1,4 @@
+import { useCloudRevision } from "@/lib/cloud/client";
 /**
  * History Screen
  * Shows workout history calendar with monthly view
@@ -104,6 +105,7 @@ function getInitialMonth(): Date {
 }
 
 export default function HistoryScreen() {
+  const cloudRevision = useCloudRevision();
   const [currentDate, setCurrentDate] = useState<Date | null>(null);
   const [completedSessions, setCompletedSessions] = useState<
     WorkoutSessionCompleted[]
@@ -164,7 +166,7 @@ export default function HistoryScreen() {
     } finally {
       setLoading(false);
     }
-  }, [currentDate]);
+  }, [currentDate, cloudRevision]);
 
   // Load data on mount and when month changes
   useEffect(() => {

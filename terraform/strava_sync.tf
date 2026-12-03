@@ -6,7 +6,7 @@ resource "cloudflare_workers_kv_namespace" "strava_sync_state" {
 resource "cloudflare_workers_script" "strava_sync" {
   account_id         = var.cloudflare_account_id
   name               = var.strava_sync_worker_name
-  content            = file("${path.module}/workers/strava-sync-worker.js")
+  content            = file("${path.module}/workers/strava-disabled.js")
   module             = true
   compatibility_date = "2026-02-21"
 

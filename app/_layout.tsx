@@ -1,10 +1,8 @@
-import {
-  seedExercises,
-  seedMockWorkoutHistory,
-  seedTestWorkoutPlan,
-} from "@/lib/storage/seed-data";
-import { retryPendingStravaSyncs } from "@/lib/strava/sync";
-import { initStorage } from "@/lib/storage/storage";
+import { seedExercises } from "@/lib/storage/seed-data";
+import { exerciseCatalog } from "@/lib/cloud/catalog";
+import { clearLegacyWorkoutData, initStorage, projectCloudStorage } from "@/lib/storage/storage";
+import { CloudError, cloudEnabled, connectCloud, getCloudAccount, getCloudLockStatus, useCloudRevision, watchCloud } from "@/lib/cloud/client";
+import { Pressable, Text, View } from "react-native";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -30,6 +28,11 @@ SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
   const [storageReady, setStorageReady] = useState(false);
+  const [error, setError] = useState<CloudError>();
+  const [attempt, setAttempt] = useState(0);
+  const [freshStart, setFreshStart] = useState(false);
+  useCloudRevision();
+  const needsAccount = cloudEnabled;
   const [fontsLoaded, fontError] = useFonts({
     Lexend_300Light: require("../assets/fonts/Lexend_300Light.ttf"),
     Lexend_400Regular: require("../assets/fonts/Lexend_400Regular.ttf"),
@@ -47,42 +50,56 @@ export default function RootLayout() {
     if (fontError) throw fontError;
   }, [fontError]);
 
-  // Initialize storage (works on both web and mobile)
   useEffect(() => {
+    let active = true;
     async function setupStorage() {
       try {
-        console.log("Initializing storage...");
-        await initStorage();
-        
-        // Always seed exercises (exercise library is required)
-        seedExercises();
-        
-        // NOTE: We no longer auto-seed test data on startup.
-        // Use the Test tab in the app to manually seed or clear data.
-        // seedTestWorkoutPlan();
-        // seedMockWorkoutHistory();
-
-        await retryPendingStravaSyncs();
-        
-        setStorageReady(true);
-        console.log("Storage initialized successfully");
-      } catch (error) {
-        console.error("Failed to initialize storage:", error);
-        // Still set ready so the app can render (workout features just won't work)
-        setStorageReady(true);
+        if (needsAccount) {
+          await connectCloud((rows) => projectCloudStorage(rows, exerciseCatalog));
+          if (await clearLegacyWorkoutData() && active) setFreshStart(true);
+        } else {
+          await initStorage();
+          seedExercises();
+        }
+        if (active) setStorageReady(true);
+      } catch (cause) {
+        if (active) setError(cause instanceof CloudError ? cause : new CloudError(503));
       }
     }
-    setupStorage();
-  }, []);
+    void setupStorage();
+    const unwatch = needsAccount ? watchCloud() : undefined;
+    return () => { active = false; unwatch?.(); };
+  }, [attempt, needsAccount]);
 
   useEffect(() => {
-    if (fontsLoaded && storageReady) {
-      SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, storageReady]);
+    if (fontsLoaded) void SplashScreen.hideAsync();
+  }, [fontsLoaded]);
 
-  if (!fontsLoaded || !storageReady) {
-    return null;
+  if (!fontsLoaded) return null;
+  if (!storageReady || (needsAccount && !getCloudAccount()) || freshStart) {
+    const locked = storageReady && !getCloudAccount();
+    const status = error?.status ?? (locked ? getCloudLockStatus() : 0);
+    return (
+      <View className="flex-1 bg-background-dark justify-center items-center px-8 gap-4">
+        <Text className="text-white text-2xl font-bold">Workout</Text>
+        <Text className="text-text-muted text-center">
+          {freshStart ? "Your old workout data was cleared from this browser. New workouts sync to your Google account." :
+            error?.message ?? (locked ? new CloudError(status).message : "Loading your workouts…")}
+        </Text>
+        {(freshStart || status !== 0) && (
+          <Pressable accessibilityRole="button" className="rounded-xl bg-primary py-3 px-6" onPress={() => {
+            if (freshStart) setFreshStart(false);
+            else if (status === 401) location.reload();
+            else if (status === 403) location.assign("/cdn-cgi/access/logout");
+            else { setError(undefined); setAttempt((value) => value + 1); }
+          }}>
+            <Text className="font-bold text-background-dark">
+              {freshStart ? "Continue" : status === 403 ? "Switch Google account" : status === 401 ? "Sign in with Google" : "Try again"}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    );
   }
 
   return (
