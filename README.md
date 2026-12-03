@@ -6,7 +6,7 @@
 
 _"Workout a day, keeps doctor away"_
 
-A fitness/workout planning and tracking application built with Expo (React Native) for web and iOS platforms.
+A fitness/workout planning and tracking application built with Expo (React Native) primarily for use in a phone browser.
 
 > **🚧 Beta Forever Badge**
 > 
@@ -84,22 +84,22 @@ A 5-step wizard generates personalized workout plans:
 
 ## Prerequisites
 
-- **Node.js**: >= 20.0.0 (required for Metro bundler compatibility)
+- **Node.js** 20.19.4 or later is required by React Native.
 - **npm**: Comes with Node.js
 - **nvm** (optional but recommended): For managing Node versions
 
 ## Getting Started
 
-### 1. Install Node.js 20+
+### 1. Install Node.js
 
-If you're using nvm:
+With nvm, install and select the latest LTS release.
 
 ```bash
-nvm install 20
-nvm use 20
+nvm install --lts
+nvm use --lts
 ```
 
-Otherwise, download and install Node.js 20+ from [nodejs.org](https://nodejs.org/).
+Otherwise, download and install the LTS release from [nodejs.org](https://nodejs.org/).
 
 ### 2. Install Dependencies
 
@@ -277,11 +277,7 @@ import { cn } from '@/lib/utils/cn';
 
 ### "configs.toReversed is not a function" Error
 
-This means you're using Node.js < 20. Upgrade to Node.js 20+:
-```bash
-nvm install 20
-nvm use 20
-```
+Check `node --version` in the terminal running Metro. If it falls below the [required version](#prerequisites), [update Node.js](#1-install-nodejs) and restart Metro.
 
 ### "TypeError: fetch failed" on Startup
 
@@ -441,4 +437,4 @@ The app also sends a runtime `return_to` URL during connect, so after OAuth call
 4. Run tests and type checking before committing
 5. Keep components focused and reusable
 
-For detailed development guidelines, see [CLAUDE.md](./CLAUDE.md).
+For detailed development guidelines, see [AGENTS.md](./AGENTS.md).
