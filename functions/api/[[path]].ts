@@ -1,3 +1,4 @@
+import { applyPlanDeletion, cloudDeletionFingerprint, PlanDeletionChanged, previewPlanDeletion } from "../../lib/storage/plan-deletion";
 import { verifyAccess } from "../../lib/cloud/access";
 import {
   applyChanges, entityKinds, InvalidChange, recordKey,
@@ -55,7 +56,7 @@ function validateChange(row: CloudRecord) {
   } else if (row.kind === "exercises" && (Number(row.key) < 10000 || typeof value?.name !== "string" ||
     !value.name.trim() || value.name.length > 80)) {
     throw new InvalidChange("Invalid custom exercise");
-  } else if (!entityKinds.includes(row.kind) || !positiveId(Number(row.key)) ||
+  } else if (row.kind === "deletedPlans" || !entityKinds.includes(row.kind) || !positiveId(Number(row.key)) ||
     (value && String(value.id) !== row.key) ||
     (row.kind === "completedSessions" ? Boolean(value && !date(value.completed_at)) : !value)) {
     throw new InvalidChange("Invalid record");
@@ -117,12 +118,22 @@ async function commit(db: Database, id: string, email: string, operation: Operat
     try {
       if ("start" in operation) {
         ({ rows: next, workoutId } = startWorkout(rows, operation.start));
+      } else if ("deletePlan" in operation) {
+        const { planId, history, fingerprint } = operation.deletePlan;
+        const preview = previewPlanDeletion(rows, planId);
+        if (!preview || await cloudDeletionFingerprint(preview.fingerprint) !== fingerprint) {
+          throw new PlanDeletionChanged();
+        }
+        next = [
+          ...applyPlanDeletion(rows, planId, history),
+          { kind: "deletedPlans", key: String(planId), value: { id: planId } },
+        ];
       } else {
         operation.changes.forEach(validateChange);
         next = applyChanges(rows, operation.changes);
       }
     } catch (error) {
-      if (error instanceof InvalidChange) {
+      if (error instanceof InvalidChange || error instanceof PlanDeletionChanged) {
         // A concurrent retry may have finished between the receipt and snapshot reads.
         const receipt = await db.prepare(
           "SELECT workout_id FROM workout_operations WHERE account_id = ? AND operation_id = ?",
@@ -200,12 +211,23 @@ export async function onRequest({ request, env }: { request: Request; env: Env }
     const body = await request.text();
     if (body.length > 200_000) return json({ error: "Change is too large" }, 413);
     const operation: Operation = JSON.parse(body);
-    if (!operation || !/^[a-f0-9-]{36}$/.test(operation.id) ||
-      (!("start" in operation) && (!Array.isArray(operation.changes) || !operation.changes.length ||
-        operation.changes.length > 95))) return json({ error: "Invalid operation" }, 400);
+    if (!operation || typeof operation !== "object" || !/^[a-f0-9-]{36}$/.test(operation.id) ||
+      ["start", "changes", "deletePlan"].filter((key) => key in operation).length !== 1) {
+      return json({ error: "Invalid operation" }, 400);
+    }
+    if ("deletePlan" in operation) {
+      const deletion = operation.deletePlan;
+      if (!deletion || !positiveId(deletion.planId) ||
+        (deletion.history !== "keep" && deletion.history !== "erase") ||
+        typeof deletion.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(deletion.fingerprint)) {
+        return json({ error: "Invalid deletion" }, 400);
+      }
+    }
+    if ("changes" in operation && (!Array.isArray(operation.changes) || !operation.changes.length ||
+      operation.changes.length > 95)) return json({ error: "Invalid operation" }, 400);
     return await commit(db, account.id, user.email, operation);
   } catch (error) {
-    if (error instanceof InvalidChange) return json({ error: error.message }, 409);
+    if (error instanceof InvalidChange || error instanceof PlanDeletionChanged) return json({ error: error.message }, 409);
     if (error instanceof SyntaxError) return json({ error: "Invalid request" }, 400);
     return json({ error: "Cloud storage unavailable" }, 503);
   }

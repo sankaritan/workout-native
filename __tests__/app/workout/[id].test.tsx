@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { router, useLocalSearchParams } from "expo-router";
 import WorkoutDetailScreen from "@/app/workout/[id]";
 import {
+  getWorkoutPlanById,
   initStorage,
   insertCompletedSession,
   insertSessionTemplate,
@@ -10,7 +11,7 @@ import {
 } from "@/lib/storage/storage";
 
 jest.mock("expo-router", () => ({
-  router: { push: jest.fn() },
+  router: { push: jest.fn(), replace: jest.fn() },
   useFocusEffect: jest.fn(),
   useLocalSearchParams: jest.fn(),
 }));
@@ -92,4 +93,53 @@ it("continues the open quick workout from the plan", () => {
   fireEvent.press(screen.getByText("Continue Session"));
 
   expect(router.push).toHaveBeenCalledWith(`/single-session/${sessionId}`);
+});
+
+it("requires an explicit history choice and clears consent when the choice changes", async () => {
+  const planId = createPlan();
+  insertCompletedSession({
+    workout_plan_id: planId, session_template_id: -1, session_type: "single",
+    started_at: startedAt, completed_at: startedAt, notes: null,
+  });
+
+  render(<WorkoutDetailScreen />);
+  fireEvent.press(screen.getByRole("button", { name: "Delete plan" }));
+  const keep = await screen.findByRole("radio", { name: "Keep completed workouts" });
+  const erase = screen.getByRole("radio", { name: "Erase completed workouts" });
+  expect(keep).toHaveProp("accessibilityState", { checked: false, disabled: false });
+  expect(erase).toHaveProp("accessibilityState", { checked: false, disabled: false });
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+
+  fireEvent.press(keep);
+  fireEvent.press(screen.getByRole("checkbox"));
+  fireEvent.press(erase);
+  expect(screen.getByRole("button", { name: "Delete plan and history" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("checkbox"));
+  fireEvent.press(screen.getByRole("button", { name: "Delete plan and history" }));
+
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith({
+    pathname: "/", params: { planDeleted: "erase" },
+  }));
+  expect(getWorkoutPlanById(planId)).toBeNull();
+});
+
+it("skips history options for a plan with no completed workouts and resets consent on cancel", async () => {
+  const planId = createPlan();
+  render(<WorkoutDetailScreen />);
+  const trigger = screen.getByRole("button", { name: "Delete plan" });
+  fireEvent.press(trigger);
+  fireEvent.press(await screen.findByRole("checkbox"));
+  fireEvent.press(screen.getByRole("button", { name: "Cancel" }));
+
+  expect(getWorkoutPlanById(planId)).not.toBeNull();
+  fireEvent.press(trigger);
+  const acknowledgment = await screen.findByRole("checkbox");
+  expect(acknowledgment).toHaveProp("accessibilityState", { checked: false, disabled: false });
+  expect(screen.queryAllByRole("radio")).toHaveLength(0);
+  fireEvent.press(acknowledgment);
+  fireEvent.press(screen.getAllByRole("button", { name: "Delete plan" }).find((button) => button !== trigger)!);
+
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith({
+    pathname: "/", params: { planDeleted: "none" },
+  }));
 });

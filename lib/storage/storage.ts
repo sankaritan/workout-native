@@ -6,8 +6,9 @@
  * Data is stored as JSON in AsyncStorage.
  */
 
-import { changesBetween, cloudCanEditPlan, getCloudAccount, queueChanges } from "@/lib/cloud/client";
+import { changesBetween, cloudCanEditPlan, cloudEnabled, deleteCloudPlan, getCloudAccount, queueChanges } from "@/lib/cloud/client";
 import { entityKinds, type CloudRecord, type LoggedSet } from "@/lib/cloud/model";
+import { applyPlanDeletion, PlanDeletionChanged, previewPlanDeletion, type HistoryChoice } from "./plan-deletion";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type {
   Exercise,
@@ -37,6 +38,18 @@ const KEYS = {
   completedSets: "workout_completed_sets",
   idCounters: "workout_id_counters",
 } as const;
+
+// A single durable write records a deletion before updating the legacy table keys.
+const DELETION_JOURNAL = "workout_plan_deletion";
+type StorageEntries = [string, string][];
+let localWrites = Promise.resolve();
+let deletingLocalPlan = false;
+
+function serializeLocalWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = localWrites.then(write);
+  localWrites = result.then(() => {}, () => {});
+  return result;
+}
 
 // ID counter management
 interface IdCounters {
@@ -143,7 +156,7 @@ function flushMetadata() {
 export async function clearLegacyWorkoutData() {
   const marker = "workout-cloud-fresh-start";
   if (localStorage.getItem(marker)) return false;
-  const keys = [...Object.values(KEYS),
+  const keys = [DELETION_JOURNAL, ...Object.values(KEYS),
     ...["onboarding_completed", "unit_preference", "strava_sync_enabled", "strava_connected",
       "strava_install_id", "strava_sync_token", "strava_last_sync_at", "strava_last_sync_error",
       "strava_sync_outbox"].map((key) => `@workout_app:${key}`),
@@ -178,6 +191,12 @@ export async function initStorage(): Promise<void> {
   console.log("Initializing storage...");
 
   try {
+    const journal = (await AsyncStorage.multiGet([DELETION_JOURNAL]))
+      .find(([key]) => key === DELETION_JOURNAL)?.[1];
+    if (journal) {
+      await AsyncStorage.multiSet(JSON.parse(journal) as StorageEntries);
+      await AsyncStorage.multiRemove([DELETION_JOURNAL]);
+    }
     // Load all data from AsyncStorage
     const [
       exercisesJson,
@@ -244,26 +263,32 @@ async function persistCache(): Promise<void> {
     }
     return;
   }
-  try {
-    await AsyncStorage.multiSet([
-      [KEYS.exercises, JSON.stringify(cache.exercises)],
-      [KEYS.workoutPlans, JSON.stringify(cache.workoutPlans)],
-      [KEYS.sessionTemplates, JSON.stringify(cache.sessionTemplates)],
-      [KEYS.exerciseTemplates, JSON.stringify(cache.exerciseTemplates)],
-      [KEYS.completedSessions, JSON.stringify(cache.completedSessions)],
-      [KEYS.completedSets, JSON.stringify(cache.completedSets)],
-      [KEYS.idCounters, JSON.stringify(cache.idCounters)],
-    ]);
-  } catch (error) {
-    console.error("Failed to persist cache:", error);
-    throw error;
-  }
+  const entries = storageEntries(cache);
+  await serializeLocalWrite(async () => {
+    await AsyncStorage.multiSet(entries);
+    if (deletionJournalPending) {
+      await AsyncStorage.multiRemove([DELETION_JOURNAL]);
+      deletionJournalPending = false;
+    }
+  });
+}
+
+let deletionJournalPending = false;
+
+function storageEntries(data: typeof cache): StorageEntries {
+  return (Object.keys(KEYS) as (keyof typeof KEYS)[])
+    .map((key) => [KEYS[key], JSON.stringify(data[key])]);
+}
+
+function ensureLocalWriteAvailable() {
+  if (deletingLocalPlan) throw new Error("Wait for the plan deletion to finish.");
 }
 
 /**
  * Reset local workout storage and optionally initialize a replacement before saving.
  */
 export async function resetStorage(initialize?: () => void): Promise<void> {
+  ensureLocalWriteAvailable();
   if (getCloudAccount()) throw new Error("Reset is only available for local storage.");
   const previous = cache;
   cache = {
@@ -305,6 +330,7 @@ function ensureInitialized(): void {
 
 // Generate next ID for a table
 function getNextId(table: keyof IdCounters): number {
+  ensureLocalWriteAvailable();
   if (getCloudAccount()) {
     if (!cloudCanEditPlan()) throw new Error("Connect to save changes.");
     const entropy = crypto.getRandomValues(new Uint32Array(2));
@@ -386,6 +412,68 @@ export function getWorkoutPlanById(id: number): WorkoutPlan | null {
   return cache.workoutPlans.find((p) => p.id === id) ?? null;
 }
 
+function localDeletionRecords(): CloudRecord[] {
+  const kinds = ["workoutPlans", "sessionTemplates", "exerciseTemplates", "completedSessions"] as const;
+  return [
+    ...kinds.flatMap((kind) => cache[kind].map((value) => ({ kind, key: String(value.id), value: { ...value } }))),
+    ...cache.completedSets.map((set): CloudRecord => ({
+      kind: "sets", key: String(set.id), value: { ...set, sessionId: set.completed_session_id },
+    })),
+  ];
+}
+
+export async function getPlanDeletionPreview(planId: number) {
+  ensureInitialized();
+  return previewPlanDeletion(getCloudAccount() ? cloudBaseline : localDeletionRecords(), planId);
+}
+
+export async function deleteWorkoutPlan(planId: number, history: HistoryChoice, fingerprint: string) {
+  ensureInitialized();
+  ensureLocalWriteAvailable();
+  if (cloudEnabled || getCloudAccount()) {
+    flushMetadata();
+    return deleteCloudPlan(planId, history, fingerprint);
+  }
+  const rows = localDeletionRecords();
+  if (previewPlanDeletion(rows, planId)?.fingerprint !== fingerprint) throw new PlanDeletionChanged();
+
+  const remaining = applyPlanDeletion(rows, planId, history);
+  const ids = (kind: CloudRecord["kind"]) => new Set(remaining.filter((row) => row.kind === kind).map((row) => row.key));
+  const plans = ids("workoutPlans");
+  const templates = ids("sessionTemplates");
+  const exercises = ids("exerciseTemplates");
+  const sets = ids("sets");
+  const next = {
+    ...cache,
+    workoutPlans: cache.workoutPlans.filter(({ id }) => plans.has(String(id))),
+    sessionTemplates: cache.sessionTemplates.filter(({ id }) => templates.has(String(id))),
+    exerciseTemplates: cache.exerciseTemplates.filter(({ id }) => exercises.has(String(id))),
+    completedSessions: remaining.filter((row) => row.kind === "completedSessions")
+      .map((row) => row.value as unknown as WorkoutSessionCompleted),
+    completedSets: cache.completedSets.filter(({ id }) => sets.has(String(id))),
+  };
+
+  deletingLocalPlan = true;
+  try {
+    await serializeLocalWrite(async () => {
+      const entries = storageEntries(next);
+      await AsyncStorage.multiSet([[DELETION_JOURNAL, JSON.stringify(entries)]]);
+      cache = next;
+      deletionJournalPending = true;
+      try {
+        await AsyncStorage.multiSet(entries);
+        await AsyncStorage.multiRemove([DELETION_JOURNAL]);
+        deletionJournalPending = false;
+      } catch (error) {
+        // The deletion is committed. The next save or reload can finish updating the table keys.
+        console.error("Workout storage cleanup will be retried:", error);
+      }
+    });
+  } finally {
+    deletingLocalPlan = false;
+  }
+}
+
 export function insertWorkoutPlan(plan: WorkoutPlanInsert): number {
   ensureInitialized();
   const id = getNextId("workoutPlans");
@@ -396,6 +484,7 @@ export function insertWorkoutPlan(plan: WorkoutPlanInsert): number {
 }
 
 export function updateWorkoutPlanActiveStatus(id: number, isActive: boolean): void {
+  ensureLocalWriteAvailable();
   ensureInitialized();
   const plan = cache.workoutPlans.find((p) => p.id === id);
   if (plan) {
@@ -405,6 +494,7 @@ export function updateWorkoutPlanActiveStatus(id: number, isActive: boolean): vo
 }
 
 export function deactivateAllWorkoutPlans(): void {
+  ensureLocalWriteAvailable();
   ensureInitialized();
   cache.workoutPlans.forEach((p) => (p.is_active = false));
   persistCache().catch(console.error);
@@ -580,6 +670,7 @@ export function updateCompletedSession(
   completedAt: string,
   notes?: string
 ): void {
+  ensureLocalWriteAvailable();
   ensureInitialized();
   const session = cache.completedSessions.find((s) => s.id === id);
   if (session) {
@@ -590,6 +681,7 @@ export function updateCompletedSession(
 }
 
 export function deleteCompletedSession(sessionId: number): void {
+  ensureLocalWriteAvailable();
   ensureInitialized();
   cache.completedSessions = cache.completedSessions.filter((s) => s.id !== sessionId);
   cache.completedSets = cache.completedSets.filter((s) => s.completed_session_id !== sessionId);
@@ -707,6 +799,7 @@ export function getLastCompletedSetForExercise(
 
 export function insertCompletedSet(set: ExerciseSetCompletedInsert): number {
   ensureInitialized();
+  if (!getCompletedSessionById(set.completed_session_id)) throw new Error("Workout is no longer available.");
   const id = getNextId("completedSets");
   const newSet: ExerciseSetCompleted = { ...set, id };
   cache.completedSets.push(newSet);
@@ -718,6 +811,7 @@ export function insertCompletedSet(set: ExerciseSetCompletedInsert): number {
  * Delete all completed sets for a session (used when re-saving session data)
  */
 export function deleteCompletedSetsBySessionId(sessionId: number): void {
+  ensureLocalWriteAvailable();
   ensureInitialized();
   cache.completedSets = cache.completedSets.filter((s) => s.completed_session_id !== sessionId);
   persistCache().catch(console.error);
@@ -809,6 +903,7 @@ export async function replaceAllStorageData(data: {
   completedSets: ExerciseSetCompleted[];
   idCounters: IdCounters;
 }): Promise<void> {
+  ensureLocalWriteAvailable();
   ensureInitialized();
   
   // Update cache

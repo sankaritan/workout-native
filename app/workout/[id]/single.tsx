@@ -70,6 +70,7 @@ export default function SingleWorkoutListScreen() {
     const now = new Date().toISOString();
 
     try {
+      if (!getWorkoutPlanById(planId)) throw new Error("This plan has been deleted.");
       const sessionId = existingSession?.id ?? (getCloudAccount()
         ? await startCloudWorkout({ planId, exerciseId })
         : insertCompletedSession({

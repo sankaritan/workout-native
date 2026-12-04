@@ -9,6 +9,7 @@ import { View, Text, Pressable, ScrollView, ActivityIndicator } from "react-nati
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { DeletePlanControl } from "@/components/DeletePlanControl";
 import { BackButton } from "@/components/BackButton";
 import {
   getWorkoutPlanById,
@@ -506,7 +507,11 @@ export default function WorkoutDetailScreen() {
             </View>
           )}
         </View>
-
+        <DeletePlanControl
+          key={plan.id}
+          planId={plan.id}
+          onDeleted={(planDeleted) => router.replace({ pathname: "/", params: { planDeleted } })}
+        />
 
       </View>
     </ScrollView>

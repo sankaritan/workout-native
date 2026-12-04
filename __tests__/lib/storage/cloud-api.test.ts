@@ -2,6 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import { onRequest } from "../../../functions/api/[[path]]";
+import { cloudDeletionFingerprint, previewPlanDeletion } from "@/lib/storage/plan-deletion";
 import type { CloudRecord } from "@/lib/cloud/model";
 
 const issuer = "https://test-team.cloudflareaccess.com";
@@ -181,4 +182,61 @@ test("simultaneous starts coalesce, retries are idempotent and closed workouts s
     kind: "completedSessions", key: String(workoutId), value: { id: workoutId, completed_at: "2026-01-01T12:00:00Z" },
   }] })).status).toBe(200);
   expect((await write(jwt, accountId, edit(30))).status).toBe(409);
+});
+
+
+test.each(["keep", "erase"])("atomically deletes a plan with history choice %s", async (history) => {
+  const jwt = await token(firstEmail);
+  const { accountId } = await (await call(jwt)).json();
+  const templates: CloudRecord[] = Array.from({ length: 96 }, (_, index) => ({
+    kind: "exerciseTemplates", key: String(index + 10),
+    value: { id: index + 10, session_template_id: 2, exercise_id: 1 },
+  }));
+  expect((await write(jwt, accountId, { changes: [
+    ...plan.map((row) => row.kind === "sessionTemplates" ? { ...row, value: { ...row.value, name: "Leg day" } } : row),
+    ...templates.slice(0, 90),
+  ] })).status).toBe(200);
+  expect((await write(jwt, accountId, { changes: templates.slice(90) })).status).toBe(200);
+
+  async function review() {
+    const { rows } = await (await call(jwt)).json();
+    return cloudDeletionFingerprint(previewPlanDeletion(rows, 1)!.fingerprint);
+  }
+  const initial = await review();
+  const start = { start: { planId: 1, templateId: 2 } };
+  const { workoutId } = await (await write(jwt, accountId, start)).json();
+  const edit = (setNumber: number) => ({ changes: [{
+    kind: "sets", key: `${workoutId}:1:${setNumber}`, value: {
+      sessionId: workoutId, exerciseId: 1, setNumber, weight: 10, reps: 5,
+      isCompleted: true, isWarmup: false, unit: "kg", completedAt: "2026-01-01T12:00:00Z",
+    },
+  }] });
+  expect((await write(jwt, accountId, edit(1))).status).toBe(200);
+  const deletion = (fingerprint: string) => ({ deletePlan: { planId: 1, history, fingerprint } });
+  expect((await write(jwt, accountId, deletion(initial))).status).toBe(409);
+  const withDraft = await review();
+  expect((await write(jwt, accountId, edit(2))).status).toBe(200);
+  expect((await write(jwt, accountId, deletion(withDraft))).status).toBe(409);
+  const withBothSets = await review();
+  expect((await write(jwt, accountId, { changes: [{
+    kind: "completedSessions", key: String(workoutId), value: { id: workoutId, completed_at: "2026-01-01T12:00:00Z" },
+  }] })).status).toBe(200);
+  expect((await write(jwt, accountId, deletion(withBothSets))).status).toBe(409);
+
+  const operationId = crypto.randomUUID();
+  const confirmed = deletion(await review());
+  expect((await write(jwt, accountId, confirmed, operationId)).status).toBe(200);
+  expect((await write(jwt, accountId, confirmed, operationId)).status).toBe(200);
+  expect((await write(jwt, accountId, start)).status).toBe(409);
+  expect((await write(jwt, accountId, edit(3))).status).toBe(409);
+  expect((await write(jwt, accountId, { changes: plan })).status).toBe(409);
+  const { rows } = await (await call(jwt)).json() as { rows: CloudRecord[] };
+  const remaining = rows.filter(({ kind }) => kind !== "deletedPlans");
+  if (history === "keep") {
+    expect(remaining).toHaveLength(3);
+    expect(remaining.find((row) => row.kind === "completedSessions")?.value?.name).toBe("Leg day");
+    expect(remaining.filter((row) => row.kind === "sets")).toHaveLength(2);
+  } else {
+    expect(remaining).toEqual([]);
+  }
 });

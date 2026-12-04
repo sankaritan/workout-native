@@ -97,7 +97,7 @@ export default function SettingsScreen() {
       </>}
       {rejected.length > 0 && <>
         <Text className="text-text-muted">
-          Another device closed a workout before these edits synced. You can save a copy before discarding them.
+          A workout may have closed or a plan may have been deleted before these edits synced. You can save a copy before discarding them.
         </Text>
         <SettingsButton disabled={busy} label="Download unsynced edits"
           onPress={() => download(rejected, "unsynced-workout-edits.json")} />

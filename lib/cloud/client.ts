@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import { useSyncExternalStore } from "react";
 import { applyChanges, InvalidChange, recordKey, type CloudRecord, type Operation } from "./model";
+import { applyPlanDeletion, cloudDeletionFingerprint, PlanDeletionChanged, type HistoryChoice } from "../storage/plan-deletion";
 import { importQueueKey, readEdits, removeEdit, saveEdit } from "./queue";
 
 interface Bootstrap {
@@ -68,7 +69,7 @@ export const cloudCanEditPlan = () => !cloudEnabled ||
   Boolean(session && navigator.onLine && !signingOut && !starting);
 
 export function syncLabel() {
-  if (rejected.size) return "Workout closed on another device. Review unsynced edits in Settings.";
+  if (rejected.size) return "Some edits couldn’t sync. Review them in Settings.";
   if (pending.some((edit) => !durable.has(edit.id))) {
     return failed ? "Couldn’t save on this phone" : "Saving on this phone…";
   }
@@ -182,7 +183,7 @@ export function syncCloud(): Promise<void> {
           await submit(account.accountId, op);
         } catch (error) {
           if (error instanceof CloudError && error.status === 409 && "changes" in op &&
-            op.changes.some((change) => change.kind === "sets" || change.kind === "completedSessions")) {
+            op.changes.some((change) => change.kind !== "preferences" && change.kind !== "exercises")) {
             if (session === account) rejected.add(op.id);
             continue;
           }
@@ -276,6 +277,53 @@ export async function startCloudWorkout(start: Extract<Operation, { start: unkno
     return workoutId;
   } finally {
     starting = false;
+  }
+}
+
+// Keep the operation ID for a manual retry if the server committed but its response was lost.
+let deletionRetry: { accountId: string; key: string; id: string } | undefined;
+
+export async function deleteCloudPlan(planId: number, history: HistoryChoice, fingerprint: string) {
+  const account = session;
+  if (!account || !navigator.onLine || !cloudCanEditPlan()) throw new Error("Connect to delete this plan.");
+  await persistence;
+  await syncCloud();
+  if (session !== account || failed || !cloudCanEditPlan() || hasPendingEdits()) {
+    throw new Error("Sync your workouts before deleting this plan. Check Settings for unsynced edits.");
+  }
+
+  starting = true;
+  const key = JSON.stringify([planId, history, fingerprint]);
+  if (deletionRetry?.accountId !== account.accountId || deletionRetry.key !== key) {
+    deletionRetry = { accountId: account.accountId, key, id: crypto.randomUUID() };
+  }
+  let committed = false;
+  try {
+    const hash = await cloudDeletionFingerprint(fingerprint);
+    await submit(account.accountId, { id: deletionRetry.id, deletePlan: { planId, history, fingerprint: hash } });
+    deletionRetry = undefined;
+    committed = true;
+    if (session === account) {
+      // The server has committed. Project the result even if the next pull is offline.
+      if (rows.some((row) => row.kind === "workoutPlans" && row.key === String(planId))) {
+        rows = applyPlanDeletion(rows, planId, history);
+        rows.push({ kind: "deletedPlans", key: String(planId), value: { id: planId } });
+        snapshotRevision++;
+        project();
+        notify();
+      }
+    }
+  } catch (error) {
+    if (error instanceof CloudError && error.status === 409) {
+      deletionRetry = undefined;
+      await pull(account);
+      notify();
+      throw new PlanDeletionChanged();
+    }
+    throw error;
+  } finally {
+    starting = false;
+    if (committed && session === account) void syncCloud();
   }
 }
 

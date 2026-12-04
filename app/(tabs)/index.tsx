@@ -6,8 +6,9 @@ import { CloudStatus } from "@/components/CloudStatus";
  */
 
 import React, { useState, useEffect } from "react";
-import { View, ActivityIndicator } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { View, ActivityIndicator, Text } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import {
   getAllWorkoutPlans,
   isStorageInitialized,
@@ -20,6 +21,23 @@ export default function HomeScreen() {
   const cloudRevision = useCloudRevision();
   const [plans, setPlans] = useState<WorkoutPlan[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  const { planDeleted } = useLocalSearchParams<{ planDeleted?: string }>();
+  const [notice, setNotice] = useState("");
+  const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    if (planDeleted !== "keep" && planDeleted !== "erase" && planDeleted !== "none") return;
+    setNotice(planDeleted === "keep" ? "Plan deleted. Completed workouts kept." :
+      planDeleted === "erase" ? "Plan and completed workouts deleted." : "Plan deleted.");
+    router.setParams({ planDeleted: undefined });
+  }, [planDeleted]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 6000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
     loadPlans();
@@ -61,17 +79,21 @@ export default function HomeScreen() {
     );
   }
 
-  // Empty state - no workout plans exist
-  if (plans.length === 0) {
-    return <EmptyStateDashboard />;
-  }
-
-  // Plans exist - show plans list dashboard
-  if (!getCloudAccount()) return <PlansListDashboard plans={plans} />;
   return (
     <View className="flex-1 bg-background-dark">
-      <CloudStatus showSyncedIcon />
-      <PlansListDashboard plans={plans} />
+      {notice ? (
+        <View className="px-4" style={{ paddingTop: insets.top + 8 }}>
+          <Text accessibilityRole="alert" className="rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-white">
+            {notice}
+          </Text>
+        </View>
+      ) : null}
+      {plans.length ? (
+        <>
+          {getCloudAccount() ? <CloudStatus showSyncedIcon /> : null}
+          <PlansListDashboard plans={plans} />
+        </>
+      ) : <EmptyStateDashboard />}
     </View>
   );
 }

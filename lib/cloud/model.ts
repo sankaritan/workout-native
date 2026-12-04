@@ -1,8 +1,10 @@
+import type { HistoryChoice } from "../storage/plan-deletion";
+
 export const entityKinds = [
   "exercises", "workoutPlans", "sessionTemplates", "exerciseTemplates", "completedSessions",
 ] as const;
 export type EntityKind = typeof entityKinds[number];
-export type CloudKind = EntityKind | "sets" | "preferences";
+export type CloudKind = EntityKind | "sets" | "preferences" | "deletedPlans";
 export type CloudValue = Record<string, unknown>;
 export type CloudRecord = { kind: CloudKind; key: string; value: CloudValue | null };
 
@@ -20,6 +22,7 @@ export interface LoggedSet {
 
 export type Operation =
   | { id: string; changes: CloudRecord[] }
+  | { id: string; deletePlan: { planId: number; history: HistoryChoice; fingerprint: string } }
   | { id: string; start: { planId: number; templateId?: number; exerciseId?: number } };
 
 export function recordKey(record: CloudRecord) {
@@ -51,6 +54,11 @@ export function applyChanges(records: CloudRecord[], changes: CloudRecord[]): Cl
         }
       }
     }
+    if (row.value && (
+      (row.kind === "workoutPlans" && next.has(`deletedPlans/${row.key}`)) ||
+      (row.kind === "sessionTemplates" && !next.has(`workoutPlans/${row.value.workout_plan_id}`)) ||
+      (row.kind === "exerciseTemplates" && !next.has(`sessionTemplates/${row.value.session_template_id}`))
+    )) throw new InvalidChange("Workout plan was deleted");
     if (row.value) next.set(recordKey(row), row);
     else if (old) next.delete(recordKey(row));
   }
