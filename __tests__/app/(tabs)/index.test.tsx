@@ -1,6 +1,7 @@
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react-native";
 import HomeScreen from "@/app/(tabs)/index";
+import { getCloudAccount, syncLabel } from "@/lib/cloud/client";
 import * as storage from "@/lib/storage/storage";
 
 // Mock expo-router
@@ -14,15 +15,22 @@ jest.mock("expo-router", () => ({
 // Mock storage
 jest.mock("@/lib/storage/storage");
 
+jest.mock("@/lib/cloud/client", () => ({
+  getCloudAccount: jest.fn(),
+  syncLabel: jest.fn(),
+  useCloudRevision: jest.fn(),
+}));
+
 // Mock safe area context
 jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
 // Mock MaterialIcons
-jest.mock("@expo/vector-icons", () => ({
-  MaterialIcons: "MaterialIcons",
-}));
+jest.mock("@expo/vector-icons", () => {
+  const { View } = require("react-native");
+  return { MaterialIcons: ({ name }: { name: string }) => <View testID={`icon-${name}`} /> };
+});
 
 jest.mock("react-native-svg", () => ({
   __esModule: true,
@@ -66,6 +74,7 @@ describe("HomeScreen", () => {
   const renderHome = () => render(<HomeScreen />);
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(getCloudAccount).mockReturnValue(undefined);
     (storage.isStorageInitialized as jest.Mock).mockReturnValue(true);
   });
 
@@ -158,6 +167,43 @@ describe("HomeScreen", () => {
       await waitFor(() => {
         expect(screen.getByText("Your workout plans")).toBeTruthy();
       });
+    });
+
+    it("keeps the plans list free of a resume shortcut when a cloud workout is open", () => {
+      jest.mocked(getCloudAccount).mockReturnValue({
+        accountId: "fixture", email: "workout@example.test", expiresAt: 0,
+      });
+      jest.mocked(syncLabel).mockReturnValue("Synced");
+      jest.mocked(storage.getAllCompletedSessions).mockReturnValue([{
+        id: 12,
+        workout_plan_id: 1,
+        session_template_id: 2,
+        started_at: "2024-01-01T00:00:00.000Z",
+        completed_at: null,
+        notes: null,
+      }]);
+
+      renderHome();
+
+      expect(screen.getByText("Your workout plans")).toBeOnTheScreen();
+      expect(screen.queryByText("Resume workout")).toBeNull();
+    });
+
+    it("shows a cloud checkmark only when the account is synced", () => {
+      jest.mocked(getCloudAccount).mockReturnValue({
+        accountId: "fixture", email: "workout@example.test", expiresAt: 0,
+      });
+      jest.mocked(syncLabel).mockReturnValue("Synced");
+      const { rerender } = renderHome();
+
+      expect(screen.getByText("Synced")).toBeOnTheScreen();
+      expect(screen.getByTestId("icon-cloud-done", { includeHiddenElements: true })).toBeOnTheScreen();
+
+      jest.mocked(syncLabel).mockReturnValue("Cloud unavailable");
+      rerender(<HomeScreen />);
+
+      expect(screen.getByText("Cloud unavailable")).toBeOnTheScreen();
+      expect(screen.queryByTestId("icon-cloud-done", { includeHiddenElements: true })).toBeNull();
     });
 
     it("shows plan card with correct title format", async () => {

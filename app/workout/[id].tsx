@@ -226,6 +226,8 @@ export default function WorkoutDetailScreen() {
   const currentWeek = getCurrentWeek();
   const monthlyWorkouts = getMonthlyStats();
   const hasSingleSessions = singleSessions.length > 0;
+  const inProgressQuickWorkout = singleSessions.find((session) => session.completed_at === null);
+  const quickWorkoutName = inProgressQuickWorkout?.name || "Quick workout";
 
   return (
     <ScrollView
@@ -274,6 +276,23 @@ export default function WorkoutDetailScreen() {
               {progress}% complete
             </Text>
           </View>
+
+          {inProgressQuickWorkout && (
+            <View className="bg-primary/10 border border-primary/20 rounded-xl p-4 mb-4">
+              <View className="flex-row items-center gap-2 mb-3">
+                <MaterialIcons name="bolt" size={20} color="#13ec6d" />
+                <Text className="text-white font-bold flex-1">{quickWorkoutName}</Text>
+              </View>
+              <Pressable
+                onPress={() => handleOpenSingleSession(inProgressQuickWorkout.id)}
+                className="bg-primary rounded-xl py-3 px-6 active:scale-[0.98] w-full"
+                accessibilityRole="button"
+                accessibilityLabel={`Continue Session for ${quickWorkoutName}`}
+              >
+                <Text className="text-background-dark font-bold text-center">Continue Session</Text>
+              </Pressable>
+            </View>
+          )}
 
           {/* Next Session Highlight */}
           {nextSession && (

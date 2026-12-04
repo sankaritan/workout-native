@@ -6,12 +6,10 @@ import { CloudStatus } from "@/components/CloudStatus";
  */
 
 import React, { useState, useEffect } from "react";
-import { View, ActivityIndicator, Pressable, Text } from "react-native";
-import { router, useFocusEffect } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { View, ActivityIndicator } from "react-native";
+import { useFocusEffect } from "expo-router";
 import {
   getAllWorkoutPlans,
-  getAllCompletedSessions,
   isStorageInitialized,
 } from "@/lib/storage/storage";
 import type { WorkoutPlan } from "@/lib/storage/types";
@@ -19,7 +17,6 @@ import EmptyStateDashboard from "@/components/EmptyStateDashboard";
 import PlansListDashboard from "@/components/PlansListDashboard";
 
 export default function HomeScreen() {
-  const insets = useSafeAreaInsets();
   const cloudRevision = useCloudRevision();
   const [plans, setPlans] = useState<WorkoutPlan[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -71,17 +68,9 @@ export default function HomeScreen() {
 
   // Plans exist - show plans list dashboard
   if (!getCloudAccount()) return <PlansListDashboard plans={plans} />;
-  const latest = getAllCompletedSessions().find((session) => session.completed_at === null);
   return (
     <View className="flex-1 bg-background-dark">
-      {latest && (
-        <Pressable accessibilityRole="button" className="mx-4 mt-3 rounded-xl bg-primary p-3" onPress={() =>
-          router.push((latest.session_type === "single" ? `/single-session/${latest.id}` :
-            `/session/${latest.session_template_id}`) as never)}>
-          <Text className="font-bold text-background-dark text-center">Resume workout</Text>
-        </Pressable>
-      )}
-      <CloudStatus />
+      <CloudStatus showSyncedIcon />
       <PlansListDashboard plans={plans} />
     </View>
   );
